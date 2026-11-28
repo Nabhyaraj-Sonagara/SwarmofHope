@@ -1,274 +1,346 @@
 # SwarmofHope: Pooled, Self-Healing MoE Inference on Community Hardware
 
 * **Author:** Nabhyaraj-Sonagara
-* **Date:** 2026-11-27
+* **Date:** 2026-11-28
 
 ## Overview
 
 SwarmofHope lets a group of people pool their desktops and laptops to run large Mixture-of-Experts (MoE) language models that none of them could run alone. No cloud AI provider is involved, and there is no money. You pay for your use by lending your computer's spare capacity.
 
-The system is a set of regional sub-networks.
-- **Inside a sub-network**, machines split a 4-bit model by layers (pipeline parallelism) and answer large batches of questions. An example is 500 questions in about 30 minutes, which is roughly 83 output tokens per second overall with about 100 answers in progress at once.
-- **When a machine leaves**, the work continues on the remaining machines without losing finished answers.
-- **A thin global layer**, used only when the internet is available, handles discovery and cross-network reputation. It never carries model traffic.
+Machines in a group split a 4-bit model by layers (pipeline parallelism) and answer large batches of questions together. An example is 500 questions in about 30 minutes, which is roughly 83 output tokens per second overall with about 100 answers in progress at once. When a machine leaves, the work continues on the remaining machines without losing finished answers.
 
-The user interface is one web app built on the IBM Carbon Design System. It is served by the local Python node on desktops, opened in a browser, and wrapped in a mobile app shell.
+**v1 is for trusted groups on one local network:** your own devices, or people you have invited and vouched for. Open groups where strangers can join come later as an opt-in. They are clearly labelled and come with a privacy warning, because anyone running the middle layers of a model with public weights can largely reconstruct the text (see Analysis §1). A thin global layer for discovery and reputation is part of that later, open phase. It never carries model traffic.
 
-The v1 target is a ~30B MoE model (about 3B parameters active per token, about 17–19 GB at 4-bit). The stretch target is a trillion-parameter MoE.
+The user interface is one web app built on the IBM Carbon Design System. v1 ships a CLI plus one local Carbon page served by the Python node. The desktop wrapper, the hosted web interface and the mobile app shell come later, all from the same codebase.
 
-Reviewed by 7 Goldfish lenses: architecture, scope, user experience, implementation readiness, technical accuracy, structure, and inventive transforms. All 7 completed.
+**Targets:**
+- **v1:** a ~30B MoE (about 3B parameters active per token, about 17–19 GB at 4-bit).
+- **Stretch:** a ~70B-class 4-bit MoE on 5–10 desktops that survives 1–2 of them leaving.
+
+Trillion-parameter models are dropped for now.
+
+Reviewed by 7 Goldfish lenses (architecture, scope, user experience, implementation readiness, technical accuracy, structure, inventive transforms), then revised with the author's decisions.
 
 ## Analysis
 
-### 1. The privacy promise does not hold as written (raised by 5 of 7 lenses)
+### 1. Privacy: what is possible, and the chosen model
 
-Running the embedding and output head on the requester's machine keeps raw token IDs and final text off the network. It does **not** stop middle nodes from reading the content.
+Running the embedding and output head on the requester's machine keeps raw token IDs and final text off the network. It does **not** stop middle nodes from reading the content:
 - **The weights are public.** A middle node knows exactly what the requester's first layers computed.
-- **Each layer adds to the hidden state rather than replacing it.** So the input tokens stay recoverable for many layers. Published attacks on split inference recover input text almost perfectly.
-- **The answer leaks too.** The last middle node can apply the public output head to the hidden state it holds (the "logit lens" technique) and read off the next token with high accuracy, step by step.
-- **Secret rotations of the hidden state don't help.** A node can compare its rotated weights with the public ones and solve for the rotation.
-- **Cryptographic privacy is far too slow for consumer machines.** Multi-party computation and homomorphic encryption cost 100–10,000x.
+- **The input stays readable for many layers.** Each layer adds to the hidden state rather than replacing it, so the input tokens remain recoverable. Published attacks on split inference recover input text almost perfectly.
+- **The answer leaks too.** The last middle node can apply the public output head to its hidden state (the "logit lens" technique) and read off each next token.
+- **Rotations and noise do not help.** A node holding the public weights can undo secret rotations, noise or permutations.
+- **Cryptographic privacy is too slow.** Multi-party computation and homomorphic encryption cost 100–10,000× on consumer machines.
 
-So the honest statement is: **"Middle nodes can likely reconstruct your prompt and answer. Your tokens are not sent in plain text."** Privacy then has to come from *who* computes, not *how*. The lenses proposed four mechanisms:
-- **Trust tiers per job.** The requester chooses where a job may run: "my own devices", "vouched members", or "anyone in this sub-network". Sensitive work stays on trusted machines.
-- **Unlinkability.** Traffic enters the pipeline through one or two relays inside the sub-network, and each batch mixes sequences from many requesters. A middle node then sees *a* question, not *whose* question.
-- **Spreading.** One user's 500 questions are scattered across pipelines, so no single node sees the whole job.
-- **Short-lived logs.** Activation logs stay in memory only, encrypted with a per-job key, and are deleted when each sequence finishes. The same applies to "encrypted KV checkpoints": encryption protects only backup copies at rest, because the node running the stage holds the KV cache unencrypted.
+**Decision (author):** privacy comes from *who* computes, not *how*.
+- **Default tier: "my devices / vouched members".** Every v1 group is invite-only.
+- **Open groups (v2) are opt-in.** They carry a clear label and the warning "Middle nodes can likely reconstruct your prompt and answer."
+- **Always on, in every tier:**
+  - The requester's machine runs the embedding and output head.
+  - Traffic between nodes uses encrypted, authenticated QUIC with node identity keys.
+  - The UI wording says exactly what leaves the device.
+- **When strangers are present (v2):**
+  - Traffic enters the pipeline through relays inside the group.
+  - Batches mix sequences from many requesters.
+  - One user's questions are spread across pipelines.
+- **No activation logs in v1.** Healing replays from the requester (§4), so no node stores hidden states.
+- **If logs or encrypted KV checkpoints arrive later,** they live in memory only, use a per-job key, and are deleted when each answer finishes. Encryption protects only backup copies at rest. The node running a stage always holds its KV cache unencrypted.
 
-### 2. The v1 hardware floor cannot hold the model, the cache and spares
+### 2. Capacity: the model, the cache and spares must all fit
 
 Per-token KV cache for the v1 model: 2 (key and value) × 4 KV heads × 128 dimensions × 2 bytes × 48 layers ≈ 96 KB.
 
-The memory needed for one working copy:
+The memory needed for one working pipeline:
 
 | Item | Size |
 |---|---|
-| KV cache: 100 sequences × ~1,500 tokens × 96 KB | ≈ 15 GB |
+| KV cache: 100 sequences × ~1,500 tokens × 96 KB | ≈ 15 GB (≈ 7.5 GB at 8-bit) |
 | Weights | 17–19 GB |
-| **One working pipeline** | **≈ 32–35 GB of usable memory** |
+| **One working pipeline** | **≈ 25–35 GB of usable memory** |
 
-What the stated v1 setups actually provide:
-- An 8 GB laptop has about 4–5 GB usable after the OS. Three of them give about 13–15 GB, which is not enough for even one copy of the weights.
+What smaller machines provide:
+- An 8 GB laptop has about 4–5 GB usable after the OS. Three of them cannot hold even the weights.
 - Six 16 GB machines give about 70 GB usable, which is about two pipelines.
-- "Survives several nodes leaving" is therefore impossible at the low end.
 
-**Fix:**
-- Write a capacity rule into the spec: usable memory ≥ (number of copies × weights) + KV budget + 25% headroom.
-- Have the scheduler cap the number of sequences in flight by the KV memory actually available, not by a fixed target of 100.
-- Restate the v1 success test as: "Survives N departures while the remaining memory still covers model + cache. Below that, jobs pause without losing finished answers and resume when capacity returns."
+**Rules for the spec:**
+- **Capacity rule:** usable memory ≥ (copies × weights) + spare stages + KV budget + 25% headroom.
+- **Batch size:** the scheduler caps sequences in flight by the KV memory actually available, not by a fixed target of 100.
+- **v1 success test:** "Survives N departures while the remaining memory still covers model + cache. Below that, jobs pause without losing finished answers and resume when capacity returns."
 
-### 3. Warm standbys: the idea is right, but RAM is the wrong place to keep them
+### 3. v1 healing design (author decision: simplest first)
 
-A stage in a parallel pipeline is busy, not idle. Taking over a dead stage doubles its compute and adds that stage's KV share (about 3.7 GB in v1), which most 8–16 GB nodes do not have spare.
+1. **Full model on every node's SSD.** At 18 GB, disk space is cheap. Any node can load any layer range from its own disk in seconds (NVMe reads at 2–7 GB/s), with no network download.
+2. **A ring of spare stages in RAM.** Each desktop runs its own stage and also holds the *next* stage's weights in system RAM. When stage *k* dies, the node running stage *k−1* takes it over.
+   - **Speed:** it copies the spare from RAM to the GPU (12–25 GB/s over PCIe, under a second for a ~4 GB stage).
+   - **One fewer hop:** that node now runs two consecutive stages, so the network round trip gets shorter.
+3. **Fixed stage map per group.** Every pipeline splits the layers at the same boundaries, so spares always match. Hardware is assigned to stages, not stages to hardware.
+4. **Replay from the requester.** Every sequence in flight on that pipeline lost stage *k*'s KV cache. The requester holds every prompt and every generated token, so it re-sends them as one batched prompt pass. That rebuilds all the caches.
+   - **Cost:** 100 sequences × ~1,500 tokens is about 150k tokens. That's roughly 30–90 s on desktop GPUs and several minutes on CPUs. Finished answers are never lost.
+5. **Epochs and heartbeats from day 1.**
+   - Every stage assignment carries an increasing epoch number. Nodes drop messages from an older epoch, so a "dead" laptop that wakes up cannot corrupt answers.
+   - Heartbeats run about every 1 s: a node is suspect after 2 s and dead after 3–5 s.
+   - A "leave gracefully" message drains work first.
+   - Low battery, idle timers and scheduled sleep trigger a drain in advance.
 
-The lenses converged on three changes:
-- **Every node keeps the full model on local SSD.** 18 GB of disk is cheap. A "warm standby" is then any node with spare RAM: it memory-maps the needed layer range from its own disk in seconds (NVMe reads at 2–7 GB/s). There is no network download, and no RAM sits idle.
-- **Fixed stage map per sub-network.** Every pipeline splits the layers at the same boundaries, so any copy of stage *k* can stand in for any other. Hardware is assigned to stages, not stages to hardware.
-- **Pay standbys.** Credit nodes for holding capacity in reserve. Check it with random "hash bytes X–Y of layer 37 with this nonce" challenges, which only a node that really holds the weights can answer quickly. Without payment, rational users avoid standby duty and redundancy disappears.
+**Caveats the design must handle:**
+- **The node that takes over carries double the load.** It needs GPU memory for two stages plus two shares of the KV cache. Either reserve that headroom on every node, or run the adopted stage on its CPU at reduced speed until a new node arrives. If neither fits, the scheduler admits fewer new sequences.
+- **Two neighbours dying together.** If stages *k−1* and *k* die at once (two machines on one power strip), the spare for *k* is gone too. Recovery falls back to any surviving node loading stage *k* from its SSD.
+- **Rebuilding gives slightly different numbers.** The replayed cache differs a little from the original, because batched maths adds numbers in a different order and near-tied expert routing can flip. This is acceptable and is never treated as an error.
+- **Rebuild-from-neighbour's-log is deferred.** Rebuilding one stage from the activations its upstream neighbour sent is cheaper than a full replay. It's added only if measurements show replay is too slow.
 
-### 4. Self-healing mechanics
+### 4. KV leases
 
-**Rebuilding is correct in principle.** For standard attention, a layer's keys and values at a position depend only on that layer's input at that position. So re-running a stage over its logged inputs rebuilds its KV cache exactly in principle. In practice the result differs slightly:
-- batched maths adds numbers in a different order;
-- near-tied expert routing can flip to a different expert.
-
-That drift is acceptable. It must never be counted as cheating.
-
-**Gaps the lenses found:**
-- **Rebuild cost.** 100 sequences × 1,500 tokens = 150k tokens through about 12 layers. That takes about 10–20 s on a mid-range GPU and several minutes on a laptop CPU, and the affected pipeline is stalled meanwhile.
-- **Correlated failures.** If stages *k−1* and *k* die together (two laptops in the same house), the log for *k* is gone. Recovery must fall back stage by stage: nearest surviving upstream log, then a full replay by the requester.
-- **Split-brain.** A Wi-Fi hiccup can look like a dead node, and the "dead" node can come back and keep sending. Every stage assignment needs an increasing **epoch number**, and nodes drop messages from old epochs. Receipts are valid only for the current epoch.
-- **Failure detection.** A closed laptop lid drops the connection silently, and TCP can take tens of seconds to notice. Use application-level heartbeats: about 1 s, suspect after 2 s, dead after 3–5 s. Also add a "leave gracefully" message that drains work first.
-- **Heal triggers.** Low battery, idle timers and scheduled sleep usually warn in advance. Treat them as drain requests.
-- **KV leases.** Middle nodes hold each sequence's KV under a lease the requester renews. If the requester sleeps, the memory frees itself.
+Middle nodes hold each sequence's KV cache under a lease that the requester renews. If the requester sleeps or crashes, the lease expires and the memory is freed. Its own job then pauses, and the job resumes later through replay.
 
 ### 5. The requester is a stage, a bottleneck and a single point of failure
 
-The requester runs the first and last layers, including the ~152k-vocabulary output head (about 62 GFLOP per step for 100 sequences). Every token of its job passes through its home connection twice, so a weak requester laptop slows its own job. If it sleeps, its own job stops and there is nothing to fail over to.
+The requester runs the first and last layers, including the ~152k-vocabulary output head, which is about 62 GFLOP per step for 100 sequences. Every token of its job passes through its connection twice. A weak requester slows its own job. If it sleeps, its job stops.
 
-Requirements:
-- check the requester's capacity before a job starts;
-- block sleep while a job runs;
-- store job state on disk (prompts, generated tokens, sampling seeds) so a job can pause and resume;
-- let users delegate their ends to their own desktop (a "home node"), which is also how phones take part;
-- never charge users for recomputation caused by someone else leaving.
+**Requirements:**
+- Check the requester's capacity before the job starts.
+- Block sleep while a job runs.
+- Store job state on disk (prompts, generated tokens, sampling seeds) so a job can pause and resume.
+- Let a user delegate their ends to a desktop they own (a "home node"). This is also how phones take part.
+- Never charge users for recomputation caused by someone else leaving.
 
 ### 6. Throughput is limited by compute, not network
 
-- **Bandwidth is negligible.** One activation is about 4 KB per token per hop, so 83 tokens/s is about 330 KB/s per hop.
-- **Latency is hidden by batching.** About 5 hops × 20 ms ≈ 100 ms per token per sequence. With 100 sequences in flight, the network ceiling is several hundred tokens/s.
-- **Compute sets the limit.** With 100 sequences × 8 of 128 experts, nearly every expert is used every step, so each step reads the stage's full 4–5 GB of weights. On laptop CPUs that's about 0.2–0.5 s per step. Real-world losses (slowest stage, Wi-Fi jitter, thermal throttling) put CPU-only setups at roughly 55–90 tokens/s, just around the target.
-- **The target assumes about 300 output tokens per question.** Reasoning-style answers of 1,000+ tokens break it.
+- **Bandwidth is negligible.** About 4 KB per token per hop, or about 330 KB/s per hop at 83 tokens/s.
+- **Batching hides latency.** About 5 hops × 20 ms on Wi-Fi (under 1 ms each on wired LAN), and with 100 sequences in flight that delay disappears.
+- **Compute is the real limit.** With 100 sequences × 8 of 128 experts, nearly every expert is used every step, so each step reads the stage's full weights. CPU-only setups land around 55–90 tokens/s, close to the target.
+- **The target assumes about 300 output tokens per question.** Longer, reasoning-style answers of 1,000+ tokens break it.
 
 **Fix:**
-- state the token budget;
-- assign layers by measured speed, not free memory, and rebalance while running;
-- for v1, require at least one GPU-class node per stage, or relax the target on CPU-only setups to 45–60 minutes.
+- State the token budget.
+- Assign layers by measured speed, not just free memory.
+- For v1, require at least one GPU per stage, or relax the CPU-only target to 45–60 minutes.
 
-### 7. Anti-freeloading: receipts prove delivery, not correctness
+### 7. Verification and anti-freeloading (deferred to v2, open groups)
 
-- **Colluding identities.** Two identities placed back to back can sign each other's receipts. "No same IP range on adjacent stages" is defeated by VPNs and carrier-grade NAT. It also blocks every household or single-LAN sub-network, so apply it only in open sub-networks.
-- **The last receipt.** For the last middle stage, the "next stage" is the requester, which has a reason to withhold the receipt. Fix it with a fair exchange: the requester's credits are reserved up front and released against a hash of the output.
-- **Spot-check tolerance gives cheaters room.** The tolerance needed for honest 4-bit differences across hardware also hides cheap shortcuts: 2-bit weights, top-2 instead of top-8 experts, skipped layers. Comparing whole answers end to end doesn't work, because small differences grow and routing flips make them jump.
+In a trusted v1 group, freeloading is a social problem, not a technical one. **v1 keeps a display-only contribution ledger** (layers × tokens served per node) so members can see who contributes. It has no enforcement. The design below is kept for v2, when open groups admit strangers:
 
-The lenses proposed four answers to the tolerance problem:
-- **Bit-exact compute (inventive transform).** Use integer maths: 4-bit weights × 8-bit activations, integer sums, fixed-point scales and a fixed order of operations. Results are then identical on every machine, routing ties stop flipping, and checking becomes a hash comparison with no tolerance. Cost: slower on GPUs built for fp16, and probably custom kernels.
-- **Per-stage checks that know about routing.** If bit-exact is not adopted, compare single stages on identical logged inputs. Nodes record the router's margin; low-margin tokens are judged by whether they chose an allowed expert set. Tolerances are calibrated per pair of hardware backends from measured data.
-- **Canary sequences.** Mix synthetic known-answer sequences into real batches. Nodes only see hidden states, so they cannot tell canaries apart. Canaries carry no user data, so checking them costs no privacy. Each one is used once only.
-- **Standbys check work.** Idle standbys replay sampled entries from the healing log, using capacity that would otherwise sit unused.
+- **Receipts prove delivery, not correctness.** Two colluding identities placed back to back can sign each other's receipts.
+  - "No same IP range on adjacent stages" is defeated by VPNs and carrier-grade NAT, and it would block every single-LAN group. It applies only to open groups.
+  - For the last stage, the requester has a reason to withhold the receipt. Fix: reserve the requester's credits up front and release them against a hash of the output.
+- **Spot-check tolerance gives cheaters room.** Honest 4-bit results differ across hardware, and the tolerance that allows for this also hides shortcuts: 2-bit weights, fewer experts, skipped layers. Planned answers:
+  - Compare single stages on identical inputs, using the router margins nodes record.
+  - Mix in canary sequences with known answers (they carry no user data).
+  - Let idle standbys do the checking.
+  - Roll out in steps: shadow mode, then warnings, then penalties with evidence a third node can re-run.
+- **Bit-exact integer maths is deferred** (author decision). The idea: 4-bit weights × 8-bit activations, integer sums and a fixed order of operations would make every machine produce identical output, turning checks into hash comparisons. It costs speed and custom kernels, so it is reconsidered when open groups arrive.
+- **v1 still records each token's expert-routing choices and router margins**, so v2 checks have the data they need.
 
-Penalties roll out in stages: shadow mode (log only), then warnings, then penalties after several independent failed checks, each with an evidence bundle a third node can re-run. Reliability ("this laptop leaves often") is tracked separately from honesty ("this node failed checks").
+### 8. Ledger and reputation (v2)
 
-### 8. Ledger and reputation
+- **Ledger:** an append-only log of requester-signed receipts. Balances are computed from it, never stored separately. Eventual consistency, with a defined merge rule when an offline partition reconnects.
+- **Credits:**
+  - Stay in the group where they were earned.
+  - Decay over time (for example a 30-day half-life) to stop hoarding.
+  - Follow a published exchange rate (node-hours per 500-question job).
+- **Reputation is subjective, not one global score.** Each group rates outsiders only through trust paths that start from its own members, computed locally from cached signed statements. A group made of fake identities earns no trust outside itself, and this works offline.
+- **Vouching has a cost.** A voucher loses reputation if the newcomer cheats. The newcomer allowance is small and fixed.
 
-**Who owns the ledger is undefined.** "No server" plus "members are strangers" needs a stated owner and consistency model. The lenses recommend:
-- **Ledger:** an append-only log of requester-signed receipts. Balances are computed from it, not stored. Consistency is eventual, with a defined merge rule when an offline partition reconnects.
-- **Credits:** stay in the sub-network they were earned in, with decay (for example a 30-day half-life) to stop overnight hoarding. Publish the exchange rate, for example node-hours per 500-question job.
-- **Reputation:** subjective, not one global score. Each sub-network rates outsiders only through trust paths starting from its own members (web-of-trust or EigenTrust style), computed locally from cached signed statements. A sub-network full of fake identities earns no trust outside itself, and this works offline by design.
-- **Vouching:** has a cost. A voucher loses reputation if the newcomer cheats. The newcomer allowance is small and fixed.
+### 9. The engine: "our own system" stops at the kernels
 
-### 9. The engine: "our own system" must stop at the kernels
-
-Writing fast 4-bit MoE kernels for CPU (AVX2/NEON), CUDA, ROCm, Metal and Intel GPUs is years of work, and Python can't do it. The lenses agree:
-- **Python owns the distributed system:** discovery, placement, scheduling, healing, credits, verification.
-- **The compute engine** sits behind one narrow interface: `run_layers(layer_range, hidden_states, positions, kv_handle)`.
-- **Pick one library for v1.** ggml-class kernels cover mixed consumer hardware best. Alternatives are PyTorch with an existing int4 kernel, or MLX for Apple machines.
-- **"Model-agnostic" is not realistic for v1.** MoE families differ in attention type, router design, dense first layers, positional encoding and normalisation placement. Use a small adapter per model family and support one or two families in v1.
+Writing fast 4-bit MoE kernels for CPU (AVX2/NEON), CUDA, ROCm, Metal and Intel GPUs is years of work, and Python can't do it.
+- **Python owns the distributed system:** discovery, placement, scheduling, healing, accounting.
+- **The compute engine sits behind one narrow interface:** `run_layers(layer_range, hidden_states, positions, kv_handle)`.
+- **One kernel library for v1.** ggml-class kernels cover mixed consumer hardware best.
+- **One or two model families in v1,** through a small adapter per family. A fully model-agnostic engine isn't realistic: families differ in attention type, router design, dense first layers and normalisation placement.
 
 ### 10. Formats, versions and security of the wire
 
-Strangers will run mixed software versions indefinitely, and offline sub-networks cannot be upgraded together.
-- **One versioned frame format**, defined in a schema language such as protobuf or FlatBuffers, with raw tensor bytes. Fields: `protocol_version, model_manifest_hash, pipeline_id, assignment_epoch, job_id, seq_id, step_index, positions, stage_from, stage_to, dtype, shape, payload, trace_id, signature`.
-- **Activation dtype:** use bf16 or fp32. Some models produce activations large enough to overflow fp16, and bandwidth is not a concern.
-- **Never use `pickle` or `torch.load` on anything from a peer.** Loading it lets that peer run code on your machine.
+These are needed from the first commit because they are hard to retrofit.
+- **One versioned frame format** (protobuf or FlatBuffers headers plus raw tensor bytes) with:
+  `protocol_version, model_manifest_hash, pipeline_id, assignment_epoch, job_id, seq_id, step_index, positions, stage_from, stage_to, dtype, shape, payload, trace_id`.
+- **Activations travel as bf16 or fp32.** fp16 can overflow on some models.
+- **Never use `pickle` or `torch.load` on peer data.** It lets that peer run code on your machine.
 - **Model manifest:** a content hash per shard, quantisation scheme, tokenizer hash, layer ranges and engine numeric class. A pipeline forms only from nodes with identical manifests, and each job is pinned to one manifest.
-- **Upgrades:** blue/green across parallel pipelines, with the previous shards cached for rollback.
-- **Version negotiation** in the handshake, with N−1 compatibility.
-- **Signed releases**, distributable peer to peer inside a sub-network.
-- **Encryption:** traffic between stages is encrypted and authenticated end to end (Noise or QUIC/TLS with node identity keys), because a relay is a stranger in the middle.
+- **Compatibility:** versions are negotiated in the handshake, with N−1 compatibility.
+- **Releases** are signed and can be shared peer to peer inside a group.
+- **Traffic** is encrypted and authenticated QUIC between nodes.
 
 ### 11. Network and "offline"
 
-"Works without internet" is true only for sub-networks on one LAN. A regional sub-network spread across homes connects through ISPs. About 10–20% of home connections sit behind symmetric NAT or carrier-grade NAT and need hole punching or a relay. Each relay adds a 10–30 ms hop, which placement must count. Restate the claim as "LAN sub-networks work fully offline; regional sub-networks need the internet but no company server."
+v1 groups live on one LAN, so they work fully offline. They find each other through local discovery and join with an invite code.
+
+For regional groups (v2), "offline" is only partly true. Those groups connect through ISPs, and about 10–20% of home connections need hole punching or a relay. Each relay hop adds 10–30 ms, which placement must count. The accurate claim is: "LAN groups work fully offline; regional groups need the internet but no company server."
 
 ### 12. Control plane owner
 
-The concept doesn't say who runs placement, decides that a stage is dead, or starts a heal. The recommended default is **requester-centric scheduling**: each requester schedules and heals its own jobs, and the only shared state is the receipt log. The requester is already in the loop on every token, and this avoids a laptop-hosted leader as a single point of failure. The alternative is a small Raft group of reliable desktops.
+**Default: requester-centric scheduling.** Each requester schedules and heals its own jobs. The only shared state is membership, plus the stage map that every node keeps a copy of. The requester is already in the loop for every token, so this avoids a laptop-hosted leader becoming a single point of failure.
 
-### 13. The trillion-parameter stretch goal conflicts with pipeline-only
+**Alternative:** a small Raft group of reliable desktops.
 
-- **A single layer doesn't fit.** A trillion-parameter layer is about 8–9 GB at 4-bit, and pipeline-only cannot split it. An 8 GB machine can host nothing, and a 16 GB machine hosts one layer with no KV room.
-- **The fleet is too small.** 55 machines × ~12 GB ≈ 660 GB raw, about 440 GB usable, against ~550 GB of weights. Surviving 5 departures needs about 1.1 TB.
-- **Failures are constant.** If laptop sessions average about 2 hours, a 60-node pipeline loses a node every 2–5 minutes, so it is always healing.
-- **Per-sequence speed is about 0.5–1 tokens/s.**
+### 13. Stretch goal: a ~70B-class MoE on 5–10 desktops (author decision; replaces trillion-scale)
 
-Options:
-- (a) require desktops with at least 32 GB for this tier and exclude laptops;
-- (b) allow a stage to be a small group of machines on one LAN sharing a layer's experts, which is limited expert parallelism, local only;
-- (c) keep experts used less often on NVMe (helps only at small batch sizes, so measure first);
-- (d) drop the goal until v1 is proven.
+**Author's plan:**
+- 5–10 desktops with at least 42 GB of VRAM in total run a ~70B 4-bit MoE (about 38–40 GB of weights).
+- Attention, the KV cache and the most-used experts sit in VRAM. The remaining experts sit in system RAM and run on the CPU, so no weights cross PCIe each step.
+- The setup survives 1–2 desktops leaving.
+
+**Corrections from stress-testing:**
+- **Choose the model first; it sets every number below.**
+  - Few MoE models sit at exactly 70B. Nearby options are mostly 80B or 100–120B.
+  - The attention design matters a great deal. With standard grouped-query attention (for example 80 layers × 8 KV heads × 128 dimensions), the KV cache is about 2 × 8 × 128 × 2 bytes × 80 ≈ 330 KB per token. That's ≈ 50 GB at 100 sequences × 1,500 tokens, more than the weights. Models with compressed or hybrid attention need several times less.
+- **42 GB of VRAM covers the weights only.** The normal fast mode needs VRAM for weights + 8-bit KV cache + 25% headroom. With a standard-attention model that is roughly 70–80 GB across the group, and much less with compressed attention.
+- **CPU experts slow down large batches.** Keeping "most-used experts" on the GPU helps when one user is chatting. With ~100 sequences each picking 8 experts per layer, nearly every expert is used at every step. So the CPU computes a large share of tokens each step and becomes the slowest stage.
+  - Treat CPU-run experts as a **degraded mode** used after a node loss, not the default.
+  - Before committing, measure how expert use spreads out at the real batch size.
+  - "No copying across PCIe" is true for weights. Activations for tokens routed to CPU experts still cross PCIe, but they are small.
+- **What "survives 1–2 desktops leaving" means here.** The spare-ring design (§3) still applies, with a stage of about 4–8 GB per desktop. After a loss, the adopting node may hold its extra stage in RAM and run it on the CPU, so the job continues at lower speed. The success test should state the minimum acceptable throughput after losing 1–2 nodes, not just "keeps going".
+- **Per-sequence speed.** With 5–10 hops on wired LAN, each sequence gets roughly 5–20 tokens/s on GPUs. With ~100 sequences in flight, the group's total throughput is set by the slowest stage.
+
+Trillion-scale is revisited only after this stretch goal works.
 
 ### 14. User experience (Carbon)
 
-- **First run:** one numbered flow with a target time and size per step, shown with a Carbon `ProgressIndicator`. For example: install 2 min, join by code 30 s, download ~1.5 GB of ends, first answer under 10 min. State what a newcomer can do before earning quota.
-- **Two vocabularies.** Engineering terms (sub-network, stage, standby, KV cache, receipt) live in an "Advanced" view with `Toggletip` explanations. Default views use plain terms: Group, slice of the model, backup, recovered automatically, sponsor, trust score.
-- **Quota in plain units.** "About 120 questions of average length", with a cost estimate and an earn-rate estimate in the submit `Modal`. Show one balance `Tile` per group.
-- **Fixed job states:** Queued, Running, Recovering, Slowed, Paused (your device is offline), Failed with a reason, Done. Show them as icon + text `Tag`s (never colour alone), and show routine recovery as a calm `InlineNotification`.
-- **Contributor controls:** maximum RAM and disk, contribute only when plugged in or idle, bandwidth cap, a "what my machine is doing" panel, a hardware check before joining, and a "Leave gracefully" button.
-- **Batch interface:** JSONL/CSV in, results streamed out, jobs resumable. A local HTTP API (OpenAI-compatible) and a thin CLI sit alongside the UI. Jobs appear in a `DataTable` with per-row progress.
-- **Identity:** a key pair per device, linked to a user identity, with a recovery phrase or export file and a clear warning about what is lost without a backup. Phones pair with a desktop by QR code. The local API is protected by a per-install token and an Origin-header check.
-- **Status indicators:** the UI Shell header shows connection state ("Global: offline. Your group still works."). Discovery ranks groups by measured latency (Good / OK / Too far), model, health and newcomer policy.
-- **Mobile:** Carbon has no native mobile kit. The mobile app is the responsive web UI in a WebView shell, with touch-size adjustments.
+- **First run:** one numbered flow with a target time and size per step, shown as a Carbon `ProgressIndicator`. For example: install 2 min, join by invite code 30 s, download ~1.5 GB of ends, first answer under 10 min.
+- **Two vocabularies.** Engineering terms (stage, standby, KV cache, epoch) live in an "Advanced" view with `Toggletip` explanations. Default views use plain terms: Group, slice of the model, backup, recovered automatically, trust tier.
+- **Privacy tier is visible on every job.** "My devices", "Vouched members" or "Open (warning)", shown as a `Tag` with icon and text.
+- **Fixed job states:** Queued, Running, Recovering, Slowed, Paused (your device is offline), Failed with a reason, Done. Show them as icon + text `Tag`s, never colour alone. Routine recovery appears as a calm `InlineNotification`.
+- **Contributor controls:**
+  - maximum RAM, VRAM and disk;
+  - contribute only when plugged in or idle;
+  - a "what my machine is doing" panel;
+  - a hardware check before joining;
+  - a "Leave gracefully" button.
+- **Batch interface:** JSONL/CSV in, results streamed out, resumable jobs, a local OpenAI-compatible HTTP API and a thin CLI. Jobs appear in a `DataTable` with progress per row.
+- **Identity:** a key pair per device, linked to a user identity.
+  - Recovery via a recovery phrase or export file, with a clear warning about what is lost without a backup.
+  - Phones pair with a desktop by QR code.
+  - The local API is protected by a per-install token and an Origin-header check.
+- **Mobile:** Carbon has no native mobile kit. The mobile app is the responsive web UI inside a WebView shell, with touch-size adjustments.
 
 ### 15. Observability and testing
 
-- **Per-token tracing.** Every frame carries job, sequence, step, epoch and trace IDs. Nodes record queue, compute and send times. Ordering uses (epoch, step), not clocks, because offline groups have no shared time. Logs never contain activations or token text.
-- **Heal report per recovery:** detection reason, old and new epoch, log source, load time, rebuild speed, stall length.
-- **Capacity dashboard:** usable memory against need, copies per stage, stages with no backup, expected time between failures.
-- **Simulator:** many virtual nodes on a fake network with injectable delay, jitter, loss, partitions and kills, a seeded scheduler, and a tiny toy MoE that runs on CI CPUs.
-- **Golden tests:** distributed output equals single-process output, and healed output equals unhealed output (on the same backend).
-- **Chaos matrix:** kill during prefill and decode, kill two adjacent stages, kill the requester, a node rejoining with an old epoch, partitions. Plus adversarial nodes: noise, small perturbations, stale replays, forged receipts, many fake identities.
-- **Numeric acceptance test:** for example, 500 prompts of ~200 input / ~300 output tokens on 6 nodes, 2 killed at random. The job finishes within 1.3× baseline time with zero lost sequences.
-- **Calibration study before any penalties:** measure honest divergence across CUDA, Metal, ROCm and CPU, against known cheats.
+- **Per-token tracing.** Every frame carries job, sequence, step, epoch and trace IDs. Nodes record queue, compute and send times. Ordering uses (epoch, step) rather than clocks. Logs never contain activations or token text.
+- **Heal report for each recovery:** how the failure was detected, old and new epoch, whether the stage came from the RAM spare or SSD, load time, replay time, and how long the pipeline stalled.
+- **Capacity dashboard:** usable memory against need, copies per stage, stages without a spare, and expected time between failures.
+- **Simulator:** many virtual nodes on a fake network with injectable delay, jitter, loss, partitions and kills. The scheduler is seeded so runs repeat. A tiny toy MoE runs on CI CPUs.
+- **Golden tests:**
+  - Distributed output equals single-process output.
+  - Healed output equals unhealed output.
+  - Both run on the same backend, in a deterministic kernel mode, with a fixed batch makeup, because GPU kernels can give slightly different results depending on how a batch is composed.
+  - Recorded expert-routing choices must also match.
+- **Chaos matrix:**
+  - kill a node during prompt processing (prefill) and during generation (decode);
+  - kill two adjacent stages together;
+  - kill the requester;
+  - a node rejoining with an old epoch;
+  - network partitions.
+- **Numeric acceptance test (v1):** 500 prompts of ~200 input and ~300 output tokens on 6 nodes, with 2 killed at random. The job must finish within 1.3× the baseline time with zero lost sequences.
 
 ### Ideal Final Result (inventive lens)
 
-The swarm's spare resources keep it healthy without anything extra built for the purpose:
-- idle standbys check work;
-- healing logs supply the inputs for checking;
-- every SSD is a shared, paid weight cache;
-- the requester's local ends also host a small draft model for speculative decoding (2–3× fewer round trips for interactive use);
-- trust is computed locally from signed evidence.
+The group's spare resources keep it healthy, and nothing extra has to be built for that:
+- every SSD acts as a weight cache;
+- each node's spare RAM holds its neighbour's stage;
+- the requester already holds everything needed to replay;
+- later, idle standbys check work and trust is computed locally from signed evidence.
 
-What leaves a user's machine may be decodable, but it cannot be tied to the user, and it goes only to the trust level the user chose. The remaining hard limit, that whoever computes on activations can try to read them, is stated openly.
+What leaves a user's machine goes only to the trust tier the user chose. The one hard limit is that whoever computes on activations can try to read them. The design states this limit openly instead of hiding it.
 
 ## Goals vs. Non-Goals
 
-* **In-Scope Goals:**
-  * Pipeline-parallel inference of 4-bit MoE models across desktops and laptops in a sub-network.
+* **In-Scope Goals (v1):**
+  * Pipeline-parallel inference of 4-bit MoE models across desktops and laptops in a trusted, invite-only group on one LAN.
   * Batch jobs from many users, with a stated token budget per question.
-  * Self-healing on node loss without losing finished answers: SSD-resident weights, epoch fencing, rebuild from upstream logs, replay by the requester as the last resort.
-  * Placement that accounts for capacity and reliability: laptops in roles where loss is cheap, desktops on single-copy stages.
-  * Raw tokens and final text never leave the requester (or its home node). Per-job trust tiers.
-  * Credits earned from verified contribution, kept per sub-network, with decay. Receipts signed by the requester.
-  * A versioned wire format, model manifest and signed releases from day 1.
-  * One Carbon web UI plus a CLI and local HTTP API.
+  * Self-healing without losing finished answers:
+    * full model on every SSD;
+    * a ring of spare neighbour stages in RAM;
+    * epoch fencing and heartbeats;
+    * replay from the requester.
+  * Placement that accounts for capacity, speed and reliability.
+  * Raw tokens and final text never leave the requester (or its home node). Encrypted QUIC between nodes. No activation logs.
+  * A display-only contribution ledger. Expert-routing choices are recorded.
+  * From day 1: a versioned wire format, model manifest, IDs and epochs on every message, and no hard-coded stage count.
+  * A CLI, a local OpenAI-compatible API and one local Carbon web page.
   * An observability and simulation harness built before features.
-* **Out-of-Scope Non-Goals:**
+* **Stretch Goal:**
+  * A ~70B-class 4-bit MoE on 5–10 desktops that survives 1–2 leaving, at a stated minimum throughput.
+* **Out-of-Scope Non-Goals (v1):**
+  * Open groups with strangers.
+  * Receipts, spot-checks, penalties, reputation and the global layer. These are all v2.
+  * Bit-exact integer maths (reconsidered in v2).
+  * Rebuilding from activation logs (added only if measured as needed).
+  * Trillion-parameter models.
+  * The desktop wrapper, hosted web interface and mobile shell.
+  * Phones as compute contributors.
   * Training or fine-tuning.
-  * Tensor parallelism across machines. Expert parallelism across machines, except possibly inside a single LAN for the stretch tier (open decision).
+  * Tensor or expert parallelism across machines.
   * Confidentiality of activations against a determined middle node.
-  * Interactive chat latency guarantees (v1 is batch).
-  * Moving credits between sub-networks.
-  * Phones as compute contributors in v1.
-  * Supporting every model family in v1.
+  * Interactive chat latency guarantees.
+  * Moving credits between groups.
   * Cryptographic privacy (multi-party computation, homomorphic encryption, trusted hardware enclaves).
 
 ## Alternatives Weighed
 
-* **Tensor parallelism across machines.** Rejected by author: it needs data exchanged at every layer (about 50–100 times per token), which costs seconds per token over home networks.
-* **Expert parallelism across machines.** Rejected by author for the same reason: an all-to-all exchange at every MoE layer. Possibly reopened only inside one LAN for the trillion-parameter tier.
-* **Phones as main contributors.** Rejected by author: iOS suspends background work, Android throttles under heat, phones have about 2–4 GB usable memory, and cellular upload and metering are limits.
-* **KV-cache checkpoints as the main healing mechanism.** Replaced during ideation: rebuilding from the logged stage inputs (about 4 KB per token, already sent over the network) or a replay by the requester costs far less bandwidth. Encrypted KV checkpoints stay an option for very long contexts.
-* **Encrypting checkpoints with the requester's long-term key.** Rejected: handing that key to a replacement node exposes the requester's identity. A per-job key is used instead.
-* **Wrapping existing distributed-inference tools.** Rejected by author: they don't fit the self-healing, cross-network and anti-freeloading goals. An existing low-level kernel library is still used for the maths.
-* **A free quota for every identity.** Rejected: fake identities multiply it (a Sybil attack). Quota is earned instead.
-* **Credits that move between sub-networks with late settlement.** Rejected: allows double spending while sub-networks are offline.
+* **Tensor parallelism across machines.** Rejected by author: data is exchanged at every layer, about 50–100 times per token, which costs seconds per token over home networks.
+* **Expert parallelism across machines.** Rejected by author for the same reason: an all-to-all exchange at every MoE layer.
+* **Phones as main contributors.** Rejected by author:
+  * iOS suspends background work;
+  * Android throttles under heat;
+  * phones have about 2–4 GB of usable memory;
+  * cellular upload speed and data caps are limiting.
+* **KV-cache checkpoints as the main healing mechanism.** Superseded during ideation: replay from the requester needs no extra bandwidth or stored data.
+* **Encrypting checkpoints with the requester's long-term key.** Rejected: handing that key to a replacement node exposes the requester's identity.
+* **Wrapping existing distributed-inference tools.** Rejected by author: they don't meet the self-healing and cross-network goals. An existing low-level kernel library is still used for the maths.
+* **A free quota for every identity.** Rejected: fake identities multiply it (a Sybil attack).
+* **Credits that move between groups with late settlement.** Rejected: this allows double spending while groups are offline.
 * **Noise, permutation or rotation defences presented as privacy.** Rejected by reviewers: a node holding the public weights can undo them.
-* **Keeping warm standbys in RAM.** Superseded by reviewers' proposal: weights on SSD, memory-mapped when needed. RAM is scarce and disk is cheap.
-* **Comparing whole outputs end to end with a tolerance in spot-checks.** Rejected by reviewers: small differences grow and routing flips make that comparison meaningless. Use per-stage checks or bit-exact integer maths instead.
-* **A global relay carrying pipeline traffic.** Rejected: it would put the global layer in the inference path. Relays for pipeline traffic stay inside the region.
+* **Warm standbys as full extra pipelines in GPU memory.** Rejected: GPU memory is the scarcest resource. Replaced by SSD copies plus one spare neighbour stage in system RAM.
+* **Comparing whole outputs end to end in spot-checks.** Rejected by reviewers: small differences grow, and routing flips make the comparison meaningless.
+* **A global relay carrying pipeline traffic.** Rejected: it would put the global layer in the inference path.
+* **Open swarm as the default privacy tier.** Rejected by author: strangers running the middle layers can largely reconstruct the text. Open groups become an opt-in with a warning.
+* **Rebuild-from-neighbour's-log in v1.** Deferred by author: replay is simpler and stores no hidden states. It's added only if measured replay time is too long.
+* **Bit-exact integer maths in v1.** Deferred by author: cheat detection is not the main problem in trusted groups, and it costs speed plus custom kernels.
+* **Trillion-parameter tier on pipeline-only.** Dropped by author:
+  * a single ~8–9 GB layer can't be split;
+  * 50–60 consumer machines can't hold one copy plus spares;
+  * a node is lost every few minutes.
+
+  Replaced by the ~70B stretch goal.
+* **CPU-run experts as the normal mode for the 70B stretch.** Rejected after stress-testing: with ~100 sequences, almost every expert is used every step, so the CPU becomes the bottleneck. CPU experts are kept as a degraded mode after node loss.
 
 ## Key Decisions & Staging for Next Steps
 
 **Resolved:**
-1. Pipeline parallelism only. Several short pipelines with a fixed stage map per sub-network.
-2. Desktops and laptops contribute compute; phones are clients through a home node.
-3. Regional sub-networks. A thin global layer for discovery, reputation and control relays only.
-4. 4-bit MoE. One or two model families in v1 through adapters, with a ~30B MoE as the development model.
-5. Python owns the distributed system. One kernel library sits behind `run_layers(...)`.
-6. Requester-local embedding and output head. Per-job keys. Logs in memory only.
-7. Earned, per-sub-network, decaying credits. Requester-signed receipts. Subjective reputation. Vouching with a cost.
-8. A versioned frame schema, model manifest, epochs and signed releases from the first commit. No pickle.
-9. One Carbon web UI, a CLI and a local OpenAI-compatible API.
+1. Pipeline parallelism only, with several short pipelines and a fixed stage map per group.
+2. Desktops and laptops contribute compute. Phones are clients through a home node.
+3. Privacy is set by trust tier: "my devices / vouched members" by default, open groups as a labelled opt-in (v2). Requester-local ends, encrypted QUIC, honest wording.
+4. v1 scope is one trusted LAN group, a CLI and one local Carbon page.
+5. v1 healing: full model on SSD, a ring of spare neighbour stages in RAM, replay from the requester, epochs and heartbeats. No activation logs.
+6. 4-bit MoE with one or two model families through adapters. A ~30B MoE as the v1 model.
+7. Python owns the distributed system. One kernel library sits behind `run_layers(...)`.
+8. Display-only contribution ledger in v1. Receipts, spot-checks, reputation and the global layer come in v2. Bit-exact maths is reconsidered in v2. Routing choices are recorded from v1.
+9. From the first commit: a versioned frame schema, a model manifest, IDs and epochs on every message, no pickle.
+10. Stretch goal: a ~70B-class MoE on 5–10 desktops. Trillion-scale is dropped for now.
 
 **Open decisions for the author:**
-1. **Privacy model.** Accept "trust tiers + unlinkability + honest wording" in place of "privacy from strangers"?
-2. **v1 healing.** Simplest version first (reload layers from SSD, requester replays affected sequences), or upstream activation-log rebuild from the start?
-3. **v1 scope.** Single-LAN sub-network with a CLI and a local Carbon page first, with internet sub-networks, anti-cheat and the global layer in later milestones?
-4. **Stretch tier.** Require desktops with ≥32 GB, allow LAN-local expert grouping, or drop the goal for now?
-5. **Bit-exact integer compute** for verifiable results, at a speed cost?
+1. **Which ~70B-class MoE.** Its attention design decides whether the KV cache is about 5 GB or about 50 GB at full batch, and so the VRAM requirement.
+2. **Token budget.** The average prompt and answer length the 500-in-30-minutes target is measured against.
+3. **Minimum hardware for a desktop.** VRAM, system RAM (stage + spare + OS) and free SSD space, plus whether CPU-only laptops may host stages in v1.
 
-**Proposed milestones:**
-* **M0:** toy-MoE simulator, frame schema, manifest. Then 2 machines on one LAN with a static split, the CLI and requester-local ends. Benchmark against a single-machine baseline.
-* **M1:** kill a node mid-job. Epoch fencing, SSD reload and replay. Zero lost answers.
+**Milestones:**
+* **M0:**
+  * toy-MoE simulator, frame schema, manifest;
+  * 2 machines on one LAN with a static split, the CLI and requester-local ends;
+  * benchmark against a single-machine baseline.
+* **M1:** spare-neighbour ring, epochs, heartbeats, SSD fallback and replay. Kill nodes mid-job with zero lost answers.
 * **M2:** LAN discovery and invite codes. 3–6 mixed machines, placement by memory and speed, random churn during real jobs.
-* **M3:** display-only contribution ledger and the local Carbon web UI.
-* **Later:** NAT traversal and regional sub-networks, then receipts, canaries and spot-checks in shadow mode, then penalties, then the global layer, then larger models.
+* **M3:** display-only contribution ledger and the local Carbon web page.
+* **M4 (stretch):** choose the ~70B model, measure how expert use spreads at batch size, run on 5–10 desktops, kill 1–2 nodes and meet the stated minimum throughput.
+* **v2:**
+  * open groups and NAT traversal;
+  * receipts, canaries and spot-checks in shadow mode, then penalties;
+  * subjective reputation and the global layer;
+  * the desktop wrapper, hosted web interface and mobile shell.
 
-**Things to get right from the start, because they are hard to retrofit:**
+**Hard to retrofit, so done from the start:**
 * requester-local ends;
 * IDs and epochs on every message;
 * the full model on every node's disk;
 * no hard-coded stage count;
-* versioned formats.
+* versioned formats;
+* recorded routing choices.
