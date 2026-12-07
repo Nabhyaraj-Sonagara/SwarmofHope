@@ -204,6 +204,21 @@ step    500  loss 0.0378          eval exact=0.92
 step   1000  loss 0.0088          eval exact=1.00
 ```
 
+**OCR learns in two phases. Watch for them.** These are measured numbers for `--task ocr --size small` (5.1M), batch 32, on CPU:
+
+| step | val CER | a prediction for the image of `Register EUR 4170.83` |
+|---|---|---|
+| 500 | 1.16 | `10 x Coffee @ 95.99` |
+| 1000 | 0.91 | `1 x Ship @ 11.11` |
+| 1500 | 0.83 | `Register EUR 9999.66` |
+| 2000 | 0.64 | `Manager EUR 7767.85` |
+| 2450 | 0.49 | `Receipt EUR 4100.83` |
+
+* **Phase 1, guessing.** The model learns the *shape* of the label distribution, such as "N x Word @ 12.34" or a date, from the decoder alone, and ignores the pixels. A CER above 1.0 means it writes more wrong characters than the label has.
+* **Phase 2, reading.** The image tokens start to matter: first the line type, then the digits, then the words. Random-string lines are the last to come right, which is exactly why they are in the training mix.
+
+This run saw only 80k images and stopped while the loss was still falling steeply. A real run (`base`, batch 128, 30k steps, about 4M images) is about 50× longer. If your CER stays in phase 1 for a long time, the image path is the suspect: check normalisation and the stem, and check that the image is actually passed in.
+
 How to read problems in the log:
 * **Loss flat at about 5.5.** The model is not learning. Check the LR, check that targets aren't all -100, and check the mask.
 * **Loss drops, then val stalls high.** The task is ambiguous or the labels are noisy. Look at the wrong predictions, which `train.py` prints.
