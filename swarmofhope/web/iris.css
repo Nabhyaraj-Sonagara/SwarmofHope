@@ -1,0 +1,253 @@
+/* Iris components, from design/iris/bundle.css (font import replaced by the bundled font). */
+@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 500; font-display: swap;
+  src: url("fonts/cormorant-garamond-500-latin.woff2") format("woff2"); }
+@font-face { font-family: "Cormorant Garamond"; font-style: normal; font-weight: 600; font-display: swap;
+  src: url("fonts/cormorant-garamond-600-latin.woff2") format("woff2"); }
+
+/* Iris components. Every value comes from tokens.css; class prefix ir-. */
+
+.ir-root, .ir-root *, .ir-root *::before, .ir-root *::after { box-sizing: border-box; }
+.ir-root { font-family: var(--font-sans); color: var(--ink); -webkit-font-smoothing: antialiased; --ir-text-scale: 1; --ir-sidebar-w: 248px; }
+
+/* ---------- Wallpaper: the desktop the glass refracts (mockups only) ---------- */
+.ir-wallpaper { position: relative; isolation: isolate; background: var(--canvas); overflow: hidden; }
+.ir-wallpaper::before {
+  content: ""; position: absolute; inset: -10%; z-index: -1; pointer-events: none;
+  background:
+    radial-gradient(38% 50% at 14% 20%, var(--prism-rose), transparent 70%),
+    radial-gradient(40% 55% at 88% 12%, var(--prism-sky), transparent 70%),
+    radial-gradient(45% 55% at 72% 96%, var(--prism-aqua), transparent 70%),
+    radial-gradient(34% 44% at 26% 92%, var(--prism-amber), transparent 70%),
+    radial-gradient(30% 40% at 52% 48%, var(--prism-violet), transparent 70%);
+  opacity: .55; filter: blur(12px);
+}
+[data-theme^="dark"] .ir-wallpaper::before { opacity: .28; }
+[data-theme$="-hc"] .ir-wallpaper::before { opacity: .18; }
+
+/* ---------- Glass ---------- */
+.ir-glass {
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(var(--blur-glass)) saturate(var(--saturate-glass));
+  backdrop-filter: blur(var(--blur-glass)) saturate(var(--saturate-glass));
+  border: 1px solid var(--glass-stroke);
+  box-shadow: inset 0 1px 0 var(--glass-highlight), 0 0 0 .5px var(--glass-edge), var(--shadow-glass);
+}
+.ir-glass--strong { background: var(--glass-fill-strong); -webkit-backdrop-filter: blur(var(--blur-popover)) saturate(var(--saturate-glass)); backdrop-filter: blur(var(--blur-popover)) saturate(var(--saturate-glass)); }
+.ir-glass--flat { box-shadow: inset 0 1px 0 var(--glass-highlight), 0 0 0 .5px var(--glass-edge); }
+.ir-shape--panel { border-radius: var(--radius-lg); }
+.ir-shape--capsule { border-radius: var(--radius-full); }
+.ir-shape--sheet { border-radius: var(--radius-xl); }
+
+/* The iridescent rim: a 1px spectrum border masked to the shape's edge. */
+.ir-prism { position: relative; }
+.ir-prism::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none;
+  background: linear-gradient(115deg, var(--prism-rose), var(--prism-amber), var(--prism-lime), var(--prism-aqua), var(--prism-sky), var(--prism-violet));
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor; mask-composite: exclude;
+  opacity: var(--prism-rim-opacity);
+}
+
+/* ---------- Focus ---------- */
+/* Mockup stand-in for the system focus ring (macOS draws the real one in keyboardFocusIndicatorColor).
+   Rings on buttons and fields; list rows highlight instead. */
+.ir-root :focus-visible, .ir-btn:focus-visible, .ir-iconbtn:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ir-root .ir-row:focus-visible, .ir-row:focus-visible { outline: none; background: var(--accent); color: var(--on-accent); }
+.ir-row:focus-visible .ir-row__mac, .ir-row:focus-visible .ir-row__latency, .ir-row:focus-visible .ir-row__typing { color: var(--on-accent); }
+.ir-row:focus-visible .ir-badge { background: var(--on-accent); color: var(--accent); }
+.ir-row:focus-visible .ir-dot--online { box-shadow: 0 0 0 2px var(--on-accent); }
+
+/* ---------- Icon ---------- */
+.ir-icon { display: block; flex: none; }
+
+/* ---------- Button ---------- */
+.ir-btn {
+  appearance: none; font: inherit; font-family: var(--font-sans); font-size: 12px; line-height: 16px; font-weight: 500;
+  display: inline-flex; align-items: center; gap: var(--space-1); height: 28px; padding: 0 var(--space-3);
+  border-radius: var(--radius-md); border: 1px solid transparent; color: var(--ink); cursor: default;
+  transition: background-color 120ms ease;
+}
+.ir-btn:active { filter: brightness(.92); }
+.ir-btn--sm { height: 24px; padding: 0 var(--space-2); border-radius: var(--radius-sm); }
+.ir-btn--primary { background: var(--accent); color: var(--on-accent); }
+.ir-btn--primary:hover { background: var(--accent-hover); }
+.ir-btn--glass { background: var(--glass-fill-strong); border-color: var(--glass-stroke); box-shadow: inset 0 1px 0 var(--glass-highlight), 0 0 0 .5px var(--glass-edge); }
+.ir-btn--plain { background: transparent; color: var(--accent); }
+.ir-btn--plain:hover { background: var(--selection); }
+.ir-btn:disabled { opacity: var(--disabled-opacity); }
+
+/* ---------- IconButton ---------- */
+.ir-iconbtn {
+  appearance: none; display: inline-grid; place-items: center; padding: 0; border: 1px solid transparent; cursor: default;
+  width: 30px; height: 30px; border-radius: var(--radius-full); color: var(--ink-muted); background: transparent;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.ir-iconbtn:hover { color: var(--ink); background: var(--hairline); }
+.ir-iconbtn:active { filter: brightness(.9); }
+.ir-iconbtn--sm { width: 24px; height: 24px; }
+.ir-iconbtn--lg { width: 36px; height: 36px; }
+.ir-iconbtn--glass { background: var(--glass-fill-strong); border-color: var(--glass-stroke); box-shadow: inset 0 1px 0 var(--glass-highlight), 0 0 0 .5px var(--glass-edge), var(--shadow-glass); color: var(--ink); }
+.ir-iconbtn--accent { background: var(--accent); color: var(--on-accent); }
+.ir-iconbtn--accent:hover { background: var(--accent-hover); color: var(--on-accent); }
+.ir-iconbtn[aria-pressed="true"] { color: var(--accent); background: var(--selection); }
+.ir-iconbtn:disabled { opacity: var(--disabled-opacity); }
+
+/* ---------- PresenceDot ---------- */
+.ir-dot { display: inline-block; flex: none; width: 9px; height: 9px; border-radius: var(--radius-full); }
+.ir-dot--online { background: var(--success); box-shadow: 0 0 0 2px var(--glass-stroke); }
+.ir-dot--offline { background: transparent; border: 1.5px solid var(--offline); }
+
+/* ---------- Badge ---------- */
+.ir-badge {
+  display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 6px;
+  border-radius: var(--radius-full); background: var(--accent); color: var(--on-accent);
+  font-family: var(--font-sans); font-size: 11px; line-height: 14px; font-weight: 600; font-variant-numeric: tabular-nums;
+}
+
+/* ---------- Sidebar ---------- */
+.ir-section { display: flex; flex-direction: column; gap: var(--space-hair); }
+.ir-section + .ir-section { margin-top: var(--space-6); }
+.ir-section__label { padding: 0 var(--space-3) var(--space-1); font-size: 11px; line-height: 14px; font-weight: 600; color: var(--ink-faint); }
+
+.ir-row {
+  appearance: none; font: inherit; text-align: left; width: 100%; border: 0; background: transparent; color: var(--ink);
+  display: flex; align-items: center; gap: 10px; padding: 7px var(--space-3); border-radius: var(--radius-sm); cursor: default;
+  transition: background-color 240ms ease;
+}
+.ir-row:hover { background: var(--hairline); }
+.ir-row[aria-current="true"] { background: var(--selection); }
+.ir-row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--space-hair); }
+.ir-row__title { font-size: 13px; line-height: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ir-row__title--mac { font-family: var(--font-mono); font-weight: 500; }
+.ir-row__mac { font-family: var(--font-mono); font-size: 11px; line-height: 14px; color: var(--ink-muted); }
+.ir-row__typing { font-size: 11px; line-height: 14px; font-style: italic; color: var(--accent); }
+.ir-row__latency { font-size: 11px; line-height: 14px; font-weight: 500; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+.ir-row[aria-current="true"] .ir-row__latency { color: var(--ink-muted); }
+
+.ir-identity { display: flex; flex-direction: column; gap: var(--space-hair); padding: var(--space-3); border-top: 1px solid var(--hairline); }
+.ir-identity__label { font-size: 11px; line-height: 14px; font-weight: 500; color: var(--ink-faint); }
+.ir-identity__mac { font-family: var(--font-mono); font-size: 11px; line-height: 14px; color: var(--ink-muted); user-select: text; }
+
+/* ---------- Message bubbles ---------- */
+.ir-msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; }
+.ir-msg--me { align-items: flex-end; }
+.ir-msg + .ir-msg { margin-top: var(--space-hair); }
+.ir-msg--gap { margin-top: var(--space-4) !important; }
+.ir-bubble {
+  position: relative; max-width: min(72%, 440px); padding: 8px var(--space-3);
+  font-family: var(--font-sans); font-size: calc(14px * var(--ir-text-scale)); line-height: calc(20px * var(--ir-text-scale)); overflow-wrap: anywhere;
+  border-radius: var(--radius-bubble); background: var(--bubble-received); color: var(--ink);
+  box-shadow: inset 0 0 0 1px var(--bubble-border);
+}
+/* Only a message that just arrived animates; scrolling history never does. */
+.ir-bubble--arrive { animation: ir-arrive 180ms cubic-bezier(.2,.8,.2,1) both; }
+.ir-msg--me .ir-bubble {
+  background: var(--bubble-sent); color: var(--on-bubble-sent);
+  background-image: radial-gradient(120% 90% at 0% 0%, rgba(255,255,255,.16), transparent 55%);
+}
+/* tighten the sender-side corner inside a group */
+.ir-msg--them.ir-msg--first .ir-bubble { border-bottom-left-radius: var(--radius-xs); }
+.ir-msg--them.ir-msg--middle .ir-bubble { border-top-left-radius: var(--radius-xs); border-bottom-left-radius: var(--radius-xs); }
+.ir-msg--them.ir-msg--last .ir-bubble { border-top-left-radius: var(--radius-xs); }
+.ir-msg--me.ir-msg--first .ir-bubble { border-bottom-right-radius: var(--radius-xs); }
+.ir-msg--me.ir-msg--middle .ir-bubble { border-top-right-radius: var(--radius-xs); border-bottom-right-radius: var(--radius-xs); }
+.ir-msg--me.ir-msg--last .ir-bubble { border-top-right-radius: var(--radius-xs); }
+
+.ir-meta { display: flex; align-items: center; gap: var(--space-1); margin-top: var(--space-1); padding: 0 var(--space-1); font-size: 11px; line-height: 14px; font-weight: 500; color: var(--ink-faint); }
+.ir-meta--failed { color: var(--danger); }
+
+/* Whisper Mode: blurred until hovered or focused */
+.ir-whisper .ir-bubble__body { filter: blur(6px); transition: filter 240ms ease; }
+.ir-whisper:hover .ir-bubble__body, .ir-whisper:focus-within .ir-bubble__body, .ir-whisper--revealed .ir-bubble__body { filter: none; }
+.ir-whisper__hint { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: var(--space-1); font-size: 11px; font-weight: 600; border-radius: inherit; transition: opacity 240ms ease; }
+.ir-whisper:hover .ir-whisper__hint, .ir-whisper:focus-within .ir-whisper__hint, .ir-whisper--revealed .ir-whisper__hint { opacity: 0; }
+
+@keyframes ir-arrive { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+
+/* ---------- Typing ---------- */
+.ir-typing { display: inline-flex; gap: 4px; padding: 13px 14px; border-radius: var(--radius-bubble); background: var(--bubble-received); box-shadow: inset 0 0 0 1px var(--bubble-border); }
+.ir-typing span { width: 7px; height: 7px; border-radius: var(--radius-full); background: var(--ink-faint); animation: ir-pulse 1.2s ease-in-out infinite; }
+.ir-typing span:nth-child(2) { animation-delay: .15s; }
+.ir-typing span:nth-child(3) { animation-delay: .3s; }
+@keyframes ir-pulse { 0%, 60%, 100% { opacity: .35; transform: none; } 30% { opacity: 1; transform: translateY(-2px); } }
+
+/* ---------- Attachment ---------- */
+.ir-file {
+  display: grid; grid-template-columns: 36px 1fr; gap: var(--space-1) 10px; align-items: center;
+  width: 280px; padding: var(--space-3); border-radius: var(--radius-md);
+  background: var(--surface-sunken); border: 1px solid var(--hairline); color: var(--ink);
+}
+.ir-file__glyph { grid-row: span 2; width: 36px; height: 36px; border-radius: var(--radius-sm); display: grid; place-items: center; background: var(--selection); color: var(--accent); }
+.ir-file__name { font-size: 13px; line-height: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ir-file__size { font-size: 11px; line-height: 14px; font-weight: 500; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
+.ir-file__track { grid-column: 1 / -1; height: 4px; margin-top: var(--space-1); border-radius: var(--radius-xs); background: var(--hairline); overflow: hidden; }
+.ir-file__fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, var(--prism-rose), var(--prism-amber), var(--prism-aqua), var(--prism-sky), var(--prism-violet)); transition: width 240ms ease; }
+.ir-file__actions { grid-column: 1 / -1; display: flex; gap: var(--space-2); margin-top: var(--space-1); }
+
+/* ---------- Composer ---------- */
+.ir-composer { display: flex; align-items: flex-end; gap: var(--space-1); padding: 3px; min-height: 38px; }
+.ir-composer:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
+.ir-composer__field {
+  flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; resize: none; color: var(--ink);
+  font-family: var(--font-sans); font-size: calc(13px * var(--ir-text-scale)); line-height: calc(18px * var(--ir-text-scale)); padding: 6px var(--space-1); max-height: 120px;
+}
+.ir-composer__field::placeholder { color: var(--ink-faint); }
+.ir-composer--whisper .ir-composer__field { font-style: italic; }
+
+/* ---------- SignalBars ---------- */
+.ir-signal { display: inline-flex; align-items: flex-end; gap: 2px; height: 14px; }
+.ir-signal i { display: block; width: 3px; border-radius: 1px; background: var(--hairline); }
+.ir-signal i:nth-child(1) { height: 5px; } .ir-signal i:nth-child(2) { height: 9px; } .ir-signal i:nth-child(3) { height: 14px; }
+.ir-signal--3 i { background: var(--success); }
+.ir-signal--2 i:nth-child(-n+2) { background: var(--warning); }
+.ir-signal--1 i:nth-child(1) { background: var(--danger); }
+.ir-signal--measuring i { background: var(--ink-faint); animation: ir-pulse 1.2s ease-in-out infinite; }
+.ir-signal--off i { background: transparent; box-shadow: inset 0 0 0 1px var(--offline); }
+
+/* ---------- Notice ---------- */
+.ir-notice { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-3); font-size: 12px; line-height: 16px; color: var(--ink-muted); }
+.ir-notice--warning { color: var(--danger); }
+.ir-notice--warning .ir-notice__text { color: var(--ink); }
+
+/* ---------- Window ----------
+   macOS 26 layout: the conversation is the content layer and fills the window;
+   the sidebar is a Liquid Glass panel floating above it, inset space-2. */
+.ir-window {
+  position: relative; overflow: hidden; border-radius: var(--radius-window);
+  background: var(--surface); box-shadow: 0 0 0 .5px var(--glass-edge), var(--shadow-window);
+}
+.ir-window__side {
+  position: absolute; z-index: 3; top: var(--space-2); bottom: var(--space-2); left: var(--space-2); width: var(--ir-sidebar-w);
+  display: flex; flex-direction: column; min-height: 0; border-radius: var(--radius-xl);
+}
+.ir-window__lights { display: flex; gap: 8px; padding: 14px var(--space-4) 12px; }
+.ir-window__lights span { width: 12px; height: 12px; border-radius: var(--radius-full); }
+.ir-window__lights span:nth-child(1) { background: var(--traffic-close); }
+.ir-window__lights span:nth-child(2) { background: var(--traffic-minimize); }
+.ir-window__lights span:nth-child(3) { background: var(--traffic-zoom); }
+.ir-window__sidebar { flex: 1; min-height: 0; overflow: auto; padding: var(--space-1) var(--space-2) var(--space-3); }
+.ir-window__main { position: relative; height: 100%; display: flex; flex-direction: column; min-width: 0; padding-left: calc(var(--ir-sidebar-w) + var(--space-2)); }
+/* Toolbar over the thread, with a scroll edge effect instead of a solid bar. */
+.ir-window__bar { position: absolute; z-index: 2; top: 0; right: 0; left: calc(var(--ir-sidebar-w) + var(--space-2)); isolation: isolate; display: flex; align-items: center; gap: var(--space-3); padding: 10px var(--space-3) 10px var(--space-4); }
+.ir-window__bar::before { content: ""; position: absolute; inset: 0 0 -20px 0; z-index: -1; background: var(--surface); -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+.ir-window__titles { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ir-window__title { font-size: 15px; line-height: 20px; font-weight: 600; }
+.ir-window__subtitle { font-size: 11px; line-height: 14px; color: var(--ink-muted); }
+.ir-window__subtitle--typing { color: var(--accent); font-style: italic; }
+.ir-window__tools { display: inline-flex; align-items: center; gap: 2px; padding: 3px; }
+.ir-window__content { flex: 1; min-height: 0; overflow: auto; padding: 64px var(--space-4) var(--space-3); display: flex; flex-direction: column; }
+.ir-window__footer { padding: var(--space-2) var(--space-3) var(--space-3); }
+
+.ir-divider { align-self: center; margin: var(--space-3) 0; font-size: 11px; line-height: 14px; font-weight: 500; color: var(--ink-faint); }
+
+/* Reduce Transparency: glass becomes opaque. data-transparency="reduce" forces it for review. */
+@media (prefers-reduced-transparency: reduce) {
+  .ir-glass, .ir-glass--strong, .ir-btn--glass, .ir-iconbtn--glass { background: var(--glass-opaque); -webkit-backdrop-filter: none; backdrop-filter: none; }
+}
+[data-transparency="reduce"] .ir-glass, [data-transparency="reduce"] .ir-btn--glass, [data-transparency="reduce"] .ir-iconbtn--glass { background: var(--glass-opaque); -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ir-bubble, .ir-bubble--arrive { animation: none; }
+  .ir-typing span, .ir-signal--measuring i { animation: none; opacity: .7; }
+  .ir-btn, .ir-iconbtn, .ir-row, .ir-composer { transition: none; }
+}

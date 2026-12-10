@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+*.dmg
+*.icns
+.DS_Store
+# models and caches are large and stay on each device
+models/
+cache/

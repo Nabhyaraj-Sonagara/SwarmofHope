@@ -1,0 +1,415 @@
+"""The app's HTTP server: the web app (desktop, tablet, phone), its API, and weights for workers.
+
+    GET  /                         the web app
+    GET  /api/status               devices, model, plan, recent events
+    POST /api/chat                 {"messages": [...]} -> server-sent events: token, heal, done, error
+    POST /api/devices              {"address": "host:port"} add a worker by address
+    POST /api/devices/<id>         {"enabled": bool} lend or stop lending a device; {"remove": true}
+    POST /api/plan                 split the model again now
+    POST /api/settings             {"mode": "spread" | "fewest"}
+    POST /api/models/select        {"id": ...}
+    POST /api/models/download      {"repo": "owner/name"} from Hugging Face
+    POST /api/join                 a worker tells the coordinator where it is
+    GET  /weights/<model>/<file>   byte ranges of weight files, for workers
+    POST /v1/chat/completions      OpenAI-compatible (stream or not)
+    GET  /v1/models
+
+Requests from this device are always allowed. Requests from other devices need the
+group code (the link the app shows has it), so only people you give the link to can use it.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import mimetypes
+import os
+import threading
+import time
+import urllib.parse
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from . import __version__, hub, sysinfo
+from .coordinator import Coordinator, render_chat
+
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+DEFAULT_HTTP_PORT = 8470
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "SwarmofHope/" + __version__
+    protocol_version = "HTTP/1.1"
+
+    @property
+    def coord(self) -> Coordinator:
+        return self.server.coord  # type: ignore[attr-defined]
+
+    def log_message(self, fmt, *args):  # keep the terminal quiet
+        if os.environ.get("SWARMOFHOPE_DEBUG"):
+            super().log_message(fmt, *args)
+
+    # ---- helpers -------------------------------------------------------------
+    def _local(self) -> bool:
+        ip = self.client_address[0]
+        return ip.startswith("127.") or ip in ("::1", "::ffff:127.0.0.1")
+
+    def _given_code(self) -> str:
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+        if "code" in q:
+            return q["code"][0]
+        if self.headers.get("X-Swarm-Code"):
+            return self.headers["X-Swarm-Code"]
+        auth = self.headers.get("Authorization", "")
+        if auth.startswith("Bearer "):
+            return auth[7:]
+        c = SimpleCookie(self.headers.get("Cookie", ""))
+        return c["soh_code"].value if "soh_code" in c else ""
+
+    def _allowed(self) -> bool:
+        return self._local() or hmac.compare_digest(self._given_code(), self.coord.code)
+
+    def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def _json(self, obj, code: int = 200) -> None:
+        self._send(code, json.dumps(obj).encode(), "application/json")
+
+    def _error(self, code: int, msg: str) -> None:
+        self._json({"error": msg}, code)
+
+    def _body(self) -> dict:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > 4 << 20:
+            raise ValueError("request too large")
+        raw = self.rfile.read(n) if n else b"{}"
+        return json.loads(raw or b"{}")
+
+    def _same_origin(self) -> bool:
+        """Refuse cross-site POSTs from a web page in a browser (they would carry the cookie)."""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        return urllib.parse.urlsplit(origin).netloc == self.headers.get("Host", "")
+
+    # ---- GET -----------------------------------------------------------------
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        url = urllib.parse.urlsplit(self.path)
+        path = url.path
+        if path.startswith("/weights/"):
+            return self._weights(path)
+        if not self._allowed():
+            if path in ("/", "/index.html"):
+                return self._send(401, _locked_page(), "text/html; charset=utf-8")
+            if path.startswith("/static/") or path in ("/manifest.webmanifest", "/sw.js"):
+                return self._static(path)
+            return self._error(401, "This device needs the group link. Open the link that the app shows.")
+        if "code" in urllib.parse.parse_qs(url.query) and not self._local():
+            # remember the code in a cookie, then drop it from the address bar
+            return self._send(303, b"", "text/plain", {
+                "Location": path or "/",
+                "Set-Cookie": f"soh_code={self.coord.code}; Path=/; Max-Age=31536000; SameSite=Strict; HttpOnly"})
+        if path == "/api/status":
+            st = self.coord.status()
+            st["join"] = self._join_info()
+            st["suggested"] = hub.SUGGESTED
+            st["version"] = __version__
+            return self._json(st)
+        if path == "/v1/models":
+            m = self.coord.model
+            data = [{"id": m.id, "object": "model", "owned_by": "swarmofhope"}] if m else []
+            return self._json({"object": "list", "data": data})
+        return self._static(path)
+
+    def _join_info(self) -> dict:
+        port = self.server.server_address[1]
+        ips = [ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]
+        c = self.coord.code
+        return {
+            "code": c,
+            "links": [f"http://{ip}:{port}/?code={c}" for ip in ips],
+            "worker": f"swarmofhope worker --join {ips[0] if ips else '<this-ip>'}:{port} --code {c}",
+        }
+
+    def _static(self, path: str) -> None:
+        if path in ("", "/"):
+            path = "/index.html"
+        if path.startswith("/static/"):
+            path = path[len("/static"):]
+        full = os.path.abspath(os.path.join(WEB, path.lstrip("/")))
+        if not full.startswith(WEB + os.sep) or not os.path.isfile(full):
+            return self._error(404, "not found")
+        with open(full, "rb") as f:
+            body = f.read()
+        ctype = {".webmanifest": "application/manifest+json", ".js": "text/javascript",
+                 ".svg": "image/svg+xml", ".css": "text/css"}.get(os.path.splitext(full)[1]) \
+            or mimetypes.guess_type(full)[0] or "application/octet-stream"
+        if ctype.startswith("text/") and "charset" not in ctype:
+            ctype += "; charset=utf-8"
+        extra = {"Cache-Control": "no-cache"}
+        if full.endswith(".html"):
+            extra["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+                                                "font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
+        self._send(200, body, ctype, extra)
+
+    def _weights(self, path: str) -> None:
+        if not self._allowed():
+            return self._error(401, "wrong group code")
+        parts = path.split("/")
+        if len(parts) != 4:
+            return self._error(404, "not found")
+        mid, fname = urllib.parse.unquote(parts[2]), urllib.parse.unquote(parts[3])
+        m = self.coord.model
+        if m is None or mid != m.id or "/" in fname or "\\" in fname or not fname.endswith(".safetensors"):
+            return self._error(404, "not found")
+        full = os.path.join(m.folder, fname)
+        if not os.path.isfile(full):
+            return self._error(404, "not found")
+        size = os.path.getsize(full)
+        start, end = 0, size - 1
+        rng = self.headers.get("Range", "")
+        if rng.startswith("bytes="):
+            a, _, b = rng[6:].partition("-")
+            start, end = int(a or 0), min(int(b) if b else size - 1, size - 1)
+            if start > end:
+                return self._error(416, "bad range")
+        n = end - start + 1
+        self.send_response(206 if rng else 200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(n))
+        if rng:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with open(full, "rb") as f:
+            f.seek(start)
+            left = n
+            while left:
+                chunk = f.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                left -= len(chunk)
+
+    # ---- POST ----------------------------------------------------------------
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if not self._allowed():
+            return self._error(401, "wrong group code")
+        if not self._same_origin():
+            return self._error(403, "cross-site request refused")
+        try:
+            body = self._body()
+        except ValueError as e:
+            return self._error(400, str(e))
+        c = self.coord
+        try:
+            if path == "/api/chat":
+                return self._chat(body, openai=False)
+            if path == "/v1/chat/completions":
+                return self._chat(body, openai=True)
+            if path == "/api/join":
+                port = int(body.get("port", 0))
+                if not 0 < port < 65536:
+                    return self._error(400, "bad port")
+                c.add_remote(self.client_address[0], port, "network", body.get("id"), body.get("name"))
+                return self._json({"ok": True})
+            if path == "/api/devices":
+                addr = str(body.get("address", "")).strip()
+                host, _, port = addr.rpartition(":") if ":" in addr else (addr, "", "7100")
+                if not host or not port.isdigit():
+                    return self._error(400, "Write the address as host:port, for example 192.168.1.23:7100")
+                d = c.add_remote(host, int(port), "address")
+                return self._json({"ok": True, "id": d.id})
+            if path.startswith("/api/devices/"):
+                dev_id = urllib.parse.unquote(path.split("/", 3)[3])
+                if body.get("remove"):
+                    c.remove_device(dev_id)
+                elif "enabled" in body:
+                    c.set_enabled(dev_id, bool(body["enabled"]))
+                return self._json({"ok": True})
+            if path == "/api/plan":
+                c._invalidate("asked")
+                threading.Thread(target=_try_ready, args=(c,), daemon=True).start()
+                return self._json({"ok": True})
+            if path == "/api/settings":
+                if body.get("mode") in ("spread", "fewest"):
+                    c.mode = body["mode"]
+                    c._invalidate("the split mode changed")
+                return self._json({"ok": True})
+            if path == "/api/models/select":
+                c.select_model(str(body["id"]))
+                return self._json({"ok": True})
+            if path == "/api/models/download":
+                repo = hub.check_repo(str(body.get("repo", "")).strip())
+                if c.downloads.get(repo, {}).get("state") == "downloading":
+                    return self._json({"ok": True})
+                c.downloads[repo] = {"state": "downloading", "done": 0, "total": 0, "error": ""}
+                threading.Thread(target=_download, args=(c, repo), daemon=True).start()
+                return self._json({"ok": True})
+            return self._error(404, "not found")
+        except (ValueError, KeyError, RuntimeError) as e:
+            return self._error(400, str(e))
+
+    def _chat(self, body: dict, openai: bool) -> None:
+        c = self.coord
+        m = c.model
+        if m is None or m.tokenizer is None:
+            return self._error(400, "No model with a tokenizer yet. Add a model first.")
+        msgs = body.get("messages")
+        if not isinstance(msgs, list) or not msgs:
+            return self._error(400, "messages is required")
+        msgs = [{"role": str(x.get("role", "user")), "content": _text(x.get("content", ""))} for x in msgs]
+        prompt = render_chat(m.chat_format, msgs)
+        ids = m.tokenizer.encode(prompt, add_special_tokens=False).ids
+        max_new = max(1, min(int(body.get("max_tokens") or body.get("max_new") or 512), 4096))
+        temperature = float(body.get("temperature", 0.7))
+        stream = bool(body.get("stream", True)) if not openai else bool(body.get("stream", False))
+        cancel = threading.Event()
+        created, rid = int(time.time()), "chatcmpl-" + os.urandom(8).hex()
+
+        if stream:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+        lock = threading.Lock()
+        toks: list[int] = []
+        shown = [""]
+
+        def write(obj) -> None:
+            if not stream:
+                return
+            data = obj if isinstance(obj, str) else json.dumps(obj)
+            with lock:
+                try:
+                    self.wfile.write(f"data: {data}\n\n".encode())
+                    self.wfile.flush()
+                except OSError:
+                    cancel.set()  # the reader went away: stop the answer
+
+        def piece(tok: int) -> str:
+            toks.append(tok)
+            text = m.tokenizer.decode(toks)
+            if text.endswith("�"):
+                return ""  # wait for the rest of a multi-byte character
+            new, shown[0] = text[len(shown[0]):], text
+            return new
+
+        def on_event(e: dict) -> None:
+            if e["type"] == "token":
+                delta = piece(e["id"])
+                if openai:
+                    if delta:
+                        write({"id": rid, "object": "chat.completion.chunk", "created": created, "model": m.id,
+                               "choices": [{"index": 0, "delta": {"content": delta}, "finish_reason": None}]})
+                else:
+                    write({"type": "token", "text": delta, "hops": e["hops"], "tokens_per_s": e["tokens_per_s"]})
+            elif not openai:
+                write(e)
+
+        try:
+            out, stats = c.generate(ids, max_new=max_new, temperature=temperature, on_event=on_event, cancel=cancel,
+                                    seed=body.get("seed"))
+        except Exception as e:
+            if stream:
+                write({"type": "error", "error": str(e)} if not openai else {"error": {"message": str(e)}})
+                return
+            return self._error(503, str(e))
+        text = m.tokenizer.decode(out)
+        finish = "length" if len(out) >= max_new else "stop"
+        usage = {"prompt_tokens": len(ids), "completion_tokens": len(out), "total_tokens": len(ids) + len(out)}
+        if openai:
+            if stream:
+                tail = text[len(shown[0]):]
+                write({"id": rid, "object": "chat.completion.chunk", "created": created, "model": m.id,
+                       "choices": [{"index": 0, "delta": {"content": tail} if tail else {}, "finish_reason": finish}]})
+                write("[DONE]")
+            else:
+                self._json({"id": rid, "object": "chat.completion", "created": created, "model": m.id,
+                            "choices": [{"index": 0, "message": {"role": "assistant", "content": text},
+                                         "finish_reason": finish}], "usage": usage})
+        else:
+            tps = stats["decode_tokens"] / stats["decode_s"] if stats["decode_s"] else None
+            write({"type": "done", "text": text, "finish": finish, "usage": usage, "tokens_per_s": tps,
+                   "prefill_s": round(stats["prefill_s"], 2), "heals": stats["heals"],
+                   "devices": [d.name for d in c.chain]})
+
+
+def _text(content) -> str:
+    if isinstance(content, list):  # OpenAI content parts
+        return "".join(p.get("text", "") for p in content if isinstance(p, dict))
+    return str(content)
+
+
+def _try_ready(c: Coordinator) -> None:
+    try:
+        c.ensure_ready()
+    except Exception:
+        pass  # the error is in the status
+
+
+def _download(c: Coordinator, repo: str) -> None:
+    st = c.downloads[repo]
+
+    def prog(done: int, total: int) -> None:
+        st["done"], st["total"] = done, total
+
+    try:
+        mid = hub.download(repo, c.models_dir, prog)
+        st["state"] = "done"
+        c.log("model", f"Downloaded {repo}.")
+        if c.model is None:
+            c.select_model(mid)
+    except Exception as e:
+        st["state"], st["error"] = "error", f"{type(e).__name__}: {e}"
+
+
+def _locked_page() -> bytes:
+    return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+            "<title>SwarmofHope</title><link rel=stylesheet href=/static/tokens.css><link rel=stylesheet href=/static/iris.css>"
+            "<link rel=stylesheet href=/static/app.css><body class='ir-root locked'><main class=locked__card>"
+            "<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>SwarmofHope</h1>"
+            "<p>This swarm is private. Open the link that the app shows on the coordinator, "
+            "or scan its code. The link has the group code in it.</p></main></body>").encode()
+
+
+class AppServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, addr, coord: Coordinator):
+        super().__init__(addr, Handler)
+        self.coord = coord
+        coord.weights_base = f"http://127.0.0.1:{self.server_address[1]}"
+
+
+def serve(coord: Coordinator, host: str = "0.0.0.0", port: int = DEFAULT_HTTP_PORT) -> AppServer:
+    """Start the server in a background thread and return it."""
+    srv = None
+    for p in [port] + list(range(port + 1, port + 20)):
+        try:
+            srv = AppServer((host, p), coord)
+            break
+        except OSError:
+            if port == 0:
+                raise
+            continue
+    if srv is None:
+        raise OSError(f"no free port near {port}")
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv

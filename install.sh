@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# SwarmofHope installer for macOS, Linux and Android (Termux).
+#
+# The repository is private, so give the installer a GitHub token that can read it:
+#
+#   export GITHUB_TOKEN=$(gh auth token)     # or a fine-grained token with "Contents: read"
+#   curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
+#     https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
+#
+# Options (environment variables):
+#   SWARMOFHOPE_ROLE=worker   install the worker only (numpy, no tokenizers). Default on Termux.
+#   SWARMOFHOPE_REF=main      the branch or tag to install.
+#   SWARMOFHOPE_DIR=...       where to install (default ~/.swarmofhope).
+#   SWARMOFHOPE_SRC=...       install from a local checkout instead of GitHub.
+#
+# The installer writes only inside SWARMOFHOPE_DIR and puts one launcher in ~/.local/bin
+# (on Termux: $PREFIX/bin). It does not use sudo and does not change system settings.
+set -euo pipefail
+
+REPO="Nabhyaraj-Sonagara/SwarmofHope"
+REF="${SWARMOFHOPE_REF:-main}"
+DIR="${SWARMOFHOPE_DIR:-$HOME/.swarmofhope}"
+TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+die() { printf 'SwarmofHope install: %s\n' "$*" >&2; exit 1; }
+
+TERMUX=0
+if [ -n "${PREFIX:-}" ] && [ -d "${PREFIX}/bin" ] && case "$PREFIX" in *com.termux*) true;; *) false;; esac; then
+  TERMUX=1
+fi
+ROLE="${SWARMOFHOPE_ROLE:-}"
+if [ -z "$ROLE" ]; then
+  if [ "$TERMUX" = 1 ]; then ROLE=worker; else ROLE=app; fi
+fi
+
+# 1. Python 3.9 or later.
+if [ "$TERMUX" = 1 ]; then
+  command -v python >/dev/null 2>&1 || die "run: pkg install python python-numpy   then run this installer again"
+  python -c "import numpy" 2>/dev/null || die "run: pkg install python-numpy   then run this installer again"
+fi
+PY=""
+for c in python3.13 python3.12 python3.11 python3.10 python3.9 python3 python; do
+  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
+    PY="$(command -v "$c")"; break
+  fi
+done
+[ -n "$PY" ] || die "Python 3.9 or later is necessary. On a Mac: install it from https://www.python.org/downloads/ (or brew install python)."
+
+# 2. Get the source.
+say "Getting SwarmofHope ($REF)..."
+mkdir -p "$DIR"
+SRC="$DIR/src"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+if [ -n "${SWARMOFHOPE_SRC:-}" ]; then
+  rm -rf "$SRC" && cp -R "$SWARMOFHOPE_SRC" "$SRC"     # a local checkout (for testing)
+elif [ -n "$TOKEN" ]; then
+  curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/repos/$REPO/tarball/$REF" -o "$TMP/src.tgz" \
+    || die "could not download the source. Check that GITHUB_TOKEN can read $REPO."
+  mkdir -p "$TMP/x" && tar -xzf "$TMP/src.tgz" -C "$TMP/x"
+  rm -rf "$SRC" && mv "$TMP/x"/* "$SRC"
+elif command -v git >/dev/null 2>&1; then
+  rm -rf "$SRC"
+  git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC" \
+    || die "git clone failed. Set GITHUB_TOKEN (for example: export GITHUB_TOKEN=\$(gh auth token)) and run again."
+else
+  die "set GITHUB_TOKEN (the repository is private), or install git."
+fi
+
+# 3. A private virtual environment.
+say "Installing into $DIR/venv ..."
+if [ "$TERMUX" = 1 ]; then
+  "$PY" -m venv --system-site-packages "$DIR/venv"   # use numpy from pkg
+else
+  "$PY" -m venv "$DIR/venv"
+fi
+VPY="$DIR/venv/bin/python"
+"$VPY" -m pip install -q --upgrade pip >/dev/null 2>&1 || true
+if [ "$ROLE" = worker ]; then
+  "$VPY" -m pip install -q "$SRC"
+else
+  "$VPY" -m pip install -q "$SRC[app]"
+fi
+
+# 4. The launcher.
+if [ "$TERMUX" = 1 ]; then BIN="$PREFIX/bin"; else BIN="$HOME/.local/bin"; fi
+mkdir -p "$BIN"
+ln -sf "$DIR/venv/bin/swarmofhope" "$BIN/swarmofhope"
+
+# 5. Check the install.
+say "Checking the install..."
+if [ "$ROLE" = worker ]; then
+  "$BIN/swarmofhope" version >/dev/null
+else
+  "$BIN/swarmofhope" selftest || die "the self test failed"
+fi
+
+say "SwarmofHope is installed."
+case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH, or run $BIN/swarmofhope";; esac
+if [ "$ROLE" = worker ]; then
+  echo "Lend this device to a swarm:   swarmofhope worker --join <app-address>:8470 --code <group-code>"
+  echo "(The app shows this command under Add Device.)"
+else
+  echo "Start the app:                 swarmofhope"
+  echo "Get a model (about 1 GB):      swarmofhope download Qwen/Qwen2.5-0.5B-Instruct"
+  echo "Lend another device:           run this installer there with SWARMOFHOPE_ROLE=worker"
+fi

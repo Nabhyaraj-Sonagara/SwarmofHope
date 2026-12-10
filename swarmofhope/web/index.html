@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#15161b" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="SwarmofHope">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>SwarmofHope</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icons/iris-mark.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/iris.css">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body class="ir-root">
+<div class="ir-window app" id="app">
+  <div class="scrim" id="scrim" hidden></div>
+
+  <aside class="ir-window__side ir-glass side" id="side" aria-label="Devices">
+    <div class="brand">
+      <img src="/static/icons/iris-mark.svg" width="26" height="26" alt="">
+      <span class="brand__name">SwarmofHope</span>
+    </div>
+    <nav class="ir-window__sidebar" id="devices"></nav>
+    <div class="side__add">
+      <button type="button" class="ir-btn ir-btn--glass" id="add-device"><svg class="ir-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add Device…</button>
+    </div>
+    <div class="ir-identity" id="identity">
+      <span class="ir-identity__label">Group link for phones and tablets</span>
+      <span class="ir-identity__mac" id="join-link">…</span>
+    </div>
+  </aside>
+
+  <main class="ir-window__main main">
+    <header class="ir-window__bar bar">
+      <button type="button" class="ir-iconbtn ir-iconbtn--glass only-narrow" id="open-side" aria-label="Show devices" title="Show devices"></button>
+      <div class="ir-window__titles">
+        <div class="ir-window__title" id="title">SwarmofHope</div>
+        <div class="ir-window__subtitle" id="subtitle">Connecting…</div>
+      </div>
+      <div class="ir-glass ir-glass--strong ir-shape--capsule ir-window__tools">
+        <button type="button" class="ir-iconbtn" id="open-models" aria-label="Models" title="Models"></button>
+        <button type="button" class="ir-iconbtn" id="open-map" aria-label="Swarm map" title="Swarm map"></button>
+        <button type="button" class="ir-iconbtn" id="new-chat" aria-label="New chat" title="New chat"></button>
+      </div>
+    </header>
+    <div class="ir-window__content thread" id="thread" aria-live="polite"></div>
+    <div class="ir-window__footer footer">
+      <form class="ir-glass ir-glass--strong ir-shape--capsule ir-composer composer" id="composer">
+        <textarea class="ir-composer__field" id="field" rows="1" placeholder="Ask the swarm" aria-label="Message"></textarea>
+        <button type="submit" class="ir-iconbtn ir-iconbtn--accent" id="send" aria-label="Send" title="Send" disabled></button>
+      </form>
+    </div>
+  </main>
+</div>
+
+<div class="sheet-layer" id="sheet-layer" hidden>
+  <div class="sheet-scrim" data-close></div>
+  <section class="ir-glass ir-glass--strong ir-shape--sheet sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header class="sheet__head">
+      <h2 class="sheet__title" id="sheet-title"></h2>
+      <button type="button" class="ir-iconbtn" data-close aria-label="Close" title="Close"></button>
+    </header>
+    <div class="sheet__body" id="sheet-body"></div>
+  </section>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,162 @@
+"""Read only the tensors a node needs from a Hugging Face model folder.
+
+This reader needs only numpy, so it also runs on an Android phone in Termux.
+It reads .safetensors files (one file, or many files with an index) and
+converts bfloat16 and float16 weights to float32.
+"""
+from __future__ import annotations
+
+import json
+import os
+import struct
+
+import numpy as np
+
+_NP_DTYPES = {
+    "F32": np.float32,
+    "F16": np.float16,
+    "F64": np.float64,
+    "I64": np.int64,
+    "I32": np.int32,
+    "I8": np.int8,
+    "U8": np.uint8,
+}
+
+
+def _read_header(path: str) -> tuple[dict, int]:
+    with open(path, "rb") as f:
+        (n,) = struct.unpack("<Q", f.read(8))
+        header = json.loads(f.read(n))
+    header.pop("__metadata__", None)
+    return header, 8 + n
+
+
+class WeightStore:
+    """Index of every tensor in a model folder. Loads tensors on request."""
+
+    def __init__(self, model_dir: str):
+        self.model_dir = model_dir
+        index_path = os.path.join(model_dir, "model.safetensors.index.json")
+        if os.path.exists(index_path):
+            with open(index_path) as f:
+                files = sorted(set(json.load(f)["weight_map"].values()))
+        else:
+            files = [n for n in os.listdir(model_dir) if n.endswith(".safetensors")]
+        if not files:
+            raise FileNotFoundError(f"no .safetensors files in {model_dir}")
+        self._where: dict[str, tuple[str, dict, int]] = {}
+        for name in files:
+            path = os.path.join(model_dir, name)
+            header, start = _read_header(path)
+            for tensor_name, info in header.items():
+                self._where[tensor_name] = (path, info, start)
+
+    def names(self) -> list[str]:
+        return list(self._where)
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._where
+
+    def nbytes(self, name: str) -> int:
+        _, info, _ = self._where[name]
+        a, b = info["data_offsets"]
+        return b - a
+
+    def get(self, name: str) -> np.ndarray:
+        """Return the tensor as a float32 (or integer) numpy array."""
+        path, info, start = self._where[name]
+        a, b = info["data_offsets"]
+        with open(path, "rb") as f:
+            f.seek(start + a)
+            raw = f.read(b - a)
+        return decode(raw, info["dtype"], info["shape"], name)
+
+    def index(self) -> dict:
+        """Where each tensor is: file name, byte offset in that file, length, dtype, shape.
+
+        The coordinator sends this to workers, so they can fetch only their tensors over HTTP.
+        """
+        out = {}
+        for name, (path, info, start) in self._where.items():
+            a, b = info["data_offsets"]
+            out[name] = {"file": os.path.basename(path), "offset": start + a, "length": b - a,
+                         "dtype": info["dtype"], "shape": info["shape"]}
+        return out
+
+    def dtype(self, name: str) -> str:
+        return self._where[name][1]["dtype"]
+
+
+def decode(raw: bytes, dtype: str, shape: list[int], name: str = "") -> np.ndarray:
+    """Turn the raw bytes of one safetensors tensor into a numpy array (floats become float32)."""
+    if dtype == "BF16":
+        u16 = np.frombuffer(raw, dtype=np.uint16)
+        arr = (u16.astype(np.uint32) << 16).view(np.float32)
+    elif dtype in _NP_DTYPES:
+        arr = np.frombuffer(raw, dtype=_NP_DTYPES[dtype])
+    else:
+        raise ValueError(f"unsupported dtype {dtype} for {name}")
+    arr = arr.reshape(shape)
+    if arr.dtype in (np.float16, np.float64):
+        arr = arr.astype(np.float32)
+    return arr.copy() if not arr.flags.writeable else arr
+
+
+class RemoteWeightStore:
+    """Fetch single tensors from a coordinator over HTTP (byte ranges), with a disk cache.
+
+    A worker uses this, so only the coordinator has to download the whole model.
+    """
+
+    def __init__(self, base_url: str, index: dict, cache_dir: str | None = None, token: str = ""):
+        self.base_url = base_url.rstrip("/")
+        self._index = index
+        self.cache_dir = cache_dir
+        self.token = token
+        self.fetched_bytes = 0
+        if cache_dir:
+            os.makedirs(cache_dir, exist_ok=True)
+
+    def names(self) -> list[str]:
+        return list(self._index)
+
+    def __contains__(self, name: str) -> bool:
+        return name in self._index
+
+    def nbytes(self, name: str) -> int:
+        return self._index[name]["length"]
+
+    def _cache_path(self, name: str) -> str | None:
+        if not self.cache_dir:
+            return None
+        e = self._index[name]
+        safe = name.replace("/", "_")
+        return os.path.join(self.cache_dir, f"{safe}.{e['file']}.{e['offset']}.{e['length']}.bin")
+
+    def get(self, name: str) -> np.ndarray:
+        import urllib.parse
+        import urllib.request
+
+        e = self._index[name]
+        cache = self._cache_path(name)
+        raw = None
+        if cache and os.path.exists(cache) and os.path.getsize(cache) == e["length"]:
+            with open(cache, "rb") as f:
+                raw = f.read()
+        if raw is None:
+            url = f"{self.base_url}/{urllib.parse.quote(e['file'])}"
+            req = urllib.request.Request(url, headers={
+                "Range": f"bytes={e['offset']}-{e['offset'] + e['length'] - 1}",
+                "X-Swarm-Code": self.token,
+            })
+            with urllib.request.urlopen(req, timeout=120) as r:
+                raw = r.read()
+            if len(raw) != e["length"]:
+                raise IOError(f"{name}: got {len(raw)} bytes, expected {e['length']}")
+            self.fetched_bytes += len(raw)
+            if cache:
+                tmp = cache + ".part"
+                with open(tmp, "wb") as f:
+                    f.write(raw)
+                os.replace(tmp, cache)
+        return decode(raw, e["dtype"], e["shape"], name)

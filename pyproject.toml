@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "swarmofhope"
+version = "0.2.0"
+description = "Run one large language model over many small devices on your own network."
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = ["numpy>=1.22"]
+
+[project.optional-dependencies]
+# The coordinator (the device that runs the app) needs tokenizers. Workers do not.
+app = ["tokenizers>=0.15"]
+# The native Mac/Windows/Linux window. Without it the app opens in the browser.
+desktop = ["tokenizers>=0.15", "pywebview>=5"]
+# The stage 1 reference test against Hugging Face Transformers.
+test = ["tokenizers>=0.15", "torch", "transformers"]
+
+[project.scripts]
+swarmofhope = "swarmofhope.__main__:main"
+
+[project.gui-scripts]
+swarmofhope-desktop = "swarmofhope.desktop:main"
+
+[tool.setuptools]
+packages = ["swarmofhope"]
+
+[tool.setuptools.package-data]
+swarmofhope = ["web/*", "web/fonts/*", "web/icons/*"]

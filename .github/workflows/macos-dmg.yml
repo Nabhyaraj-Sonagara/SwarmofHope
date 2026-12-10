@@ -1,0 +1,89 @@
+name: Mac app (.dmg)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # only used to attach the .dmg to a release when a v* tag is pushed
+
+jobs:
+  dmg:
+    runs-on: macos-latest   # Apple silicon (arm64)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install build tools
+        run: python -m pip install ".[desktop]" pyinstaller
+
+      - name: Self test before the build
+        run: swarmofhope selftest
+
+      - name: Make the app icon
+        run: |
+          mkdir -p build/SwarmofHope.iconset
+          src=swarmofhope/web/icons/icon-1024.png
+          for s in 16 32 128 256 512; do
+            sips -z $s $s $src --out build/SwarmofHope.iconset/icon_${s}x${s}.png >/dev/null
+            d=$((s*2)); sips -z $d $d $src --out build/SwarmofHope.iconset/icon_${s}x${s}@2x.png >/dev/null
+          done
+          iconutil -c icns build/SwarmofHope.iconset -o build/SwarmofHope.icns
+
+      - name: Build SwarmofHope.app
+        run: |
+          VERSION=$(python -c "import swarmofhope; print(swarmofhope.__version__)")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          pyinstaller --noconfirm --windowed --name SwarmofHope \
+            --icon build/SwarmofHope.icns \
+            --osx-bundle-identifier org.swarmofhope.app \
+            --add-data "swarmofhope/web:swarmofhope/web" \
+            --collect-submodules swarmofhope \
+            --collect-all tokenizers \
+            tools/mac_entry.py
+          APP=dist/SwarmofHope.app
+          PL=$APP/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" $PL
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'SwarmofHope connects to the devices in your swarm on this network.'" $PL
+          /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" $PL || true
+          codesign --force --deep --sign - $APP   # ad-hoc signature (not notarized)
+
+      - name: Test the built app
+        run: dist/SwarmofHope.app/Contents/MacOS/SwarmofHope --selftest
+
+      - name: Make the .dmg
+        run: |
+          mkdir -p build/dmg
+          cp -R dist/SwarmofHope.app build/dmg/
+          ln -s /Applications build/dmg/Applications
+          DMG=SwarmofHope-$VERSION-arm64.dmg
+          hdiutil create -volname "SwarmofHope" -srcfolder build/dmg -ov -format UDZO "$DMG"
+          hdiutil verify "$DMG"
+          echo "DMG=$DMG" >> "$GITHUB_ENV"
+
+      - name: Test the app inside the .dmg
+        run: |
+          MNT=$(hdiutil attach "$DMG" -nobrowse -readonly | tail -1 | awk -F'\t' '{print $NF}')
+          "$MNT/SwarmofHope.app/Contents/MacOS/SwarmofHope" --selftest
+          hdiutil detach "$MNT"
+          shasum -a 256 "$DMG" | tee "$DMG.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SwarmofHope-macos-arm64
+          path: |
+            ${{ env.DMG }}
+            ${{ env.DMG }}.sha256
+          retention-days: 90
+
+      - name: Attach to the release (only for v* tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --title "SwarmofHope $GITHUB_REF_NAME" \
+            --notes "Mac app (Apple silicon). Not notarized. The first time, right-click the app and pick Open."
