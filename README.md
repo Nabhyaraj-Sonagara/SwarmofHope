@@ -45,33 +45,36 @@ swarmofhope selftest
 
 1. Start the app: `swarmofhope` (or open the Mac app). It opens in your browser at http://127.0.0.1:8470.
 2. Get a model: open **Models** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
-3. Add devices: open **Add Device…**. It shows:
-   - a **group link** with a code. Open it on a phone, tablet or other computer on the same Wi-Fi to use the app there. On a phone, use **Add to Home Screen** to keep it as an app.
-   - a **worker command**. Run it on another computer (or in Termux on Android) to lend that device's memory and processor:
-     `swarmofhope worker --join <address>:8470 --code <code>`
-4. Ask a question. The swarm map shows which device holds which layers and how long each step takes.
+3. Ask a question. With no room, the model runs on this device only.
+4. To use the memory of more devices, open a **room** (below). The swarm map shows which device holds which layers and how long each step takes.
+
+To use the app on a phone or tablet, open the **group link** from **Add Device…** on it. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
+
+### Rooms
+
+A room lets other devices on the same network lend their memory to one device, the **room host**. The host downloads the model and splits it over the devices in the room. Each device gets only its own layers from the host.
+
+1. **Create a room** on the host: `swarmofhope app --new-room`, or the API `POST /api/room/create`. You get a 6-character code, for example `K7Q2PM` (no 0, O, 1 or I).
+2. **Join the room** on each other device, with that code:
+   - another computer that runs the app: `swarmofhope app --room K7Q2PM`, or open `http://127.0.0.1:8470/join?code=K7Q2PM` on that device and press **Join Room**, or the API `POST /api/room/join {"code": "K7Q2PM"}`;
+   - a computer or Android phone (Termux) with no app: `swarmofhope worker --room K7Q2PM`.
+3. In a few seconds the host lists the device, and the next answer uses it.
+4. **Leave the room**: `swarmofhope app --leave-room` or `POST /api/room/leave`. The device then runs models alone again.
+
+Rules:
+- Only the host splits a model over other devices. A member lends its device to the host, and uses only its own device for its own questions.
+- A device always comes first for its own app. When you ask a question on a member, it takes its device back, and the host goes on without it. Another app uses a device only when that device is free, or idle for 2 minutes.
+- The room stays after a restart, until you leave it.
+- Only a page or program on the device itself can create, join or leave a room on that device.
+- `/api/status` gives `room` (code, role, host, members) and `join.room_link` for the UI.
 
 ### How devices find each other
 
 - Discovery uses **IPv4 UDP broadcast on port 47474** (to 255.255.255.255 and to x.y.z.255 of each LAN address). There is no IPv6 or mDNS discovery yet.
-- Workers say "worker here" every 2 seconds, and the app connects to them on TCP port 7100.
-- The app says "app here" every 2 seconds. A worker started with `--code` that hears it joins the app over HTTP (port 8470).
-- The app also lends its own device, on TCP port 7100 (or the next free port up to 7119). Turn this off with `swarmofhope app --no-lend`.
+- A room host says "room host here" every 2 seconds. Members and workers with the room code that hear it join over HTTP (port 8470).
+- Members and workers say "worker here" every 2 seconds. The host connects to them on TCP port 7100 (an app uses the next free port up to 7119). The host lists only devices that have its room code.
 - Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
-- If discovery does not work, join by address: `swarmofhope worker --join <app-address>:8470 --code <code>`. The app shows its address and code under **Add Device…**.
-
-### Two apps that pool (for example two Macs with the .dmg)
-
-Two apps use each other's devices only when they have the **same group code**. Each app makes its own code, so pair them one time:
-
-1. Get the **pair link** of app A: `http://127.0.0.1:8470/pair?code=<code of app A>`. The code is in **Add Device…** on app A. The `swarmofhope app` command prints the full link, and `/api/status` gives it as `join.pair`.
-2. On device B, open that link in a browser while app B runs, and press **Use This Code**. App B now has the code of app A. Only a page on device B itself can change its code.
-3. In a few seconds each app shows the other device in its device list, and an answer can use the memory of both.
-
-Who gets a device:
-- The app on a device always comes first on its own device. When you ask app B a question, app B takes its device back.
-- Another app uses a device only when that device is free, or when its owner has not used it for 2 minutes. A device that another app uses shows the name of that app.
-- If a device gets busy during a plan, the app plans again without it.
+- If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The app shows its address and group code under **Add Device…**.
 
 Common blocks:
 - **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, allow incoming connections for it.
@@ -120,7 +123,8 @@ It follows the system light, dark and increased-contrast settings.
 - v1 is for trusted groups: your own devices and people you vouch for. Any device that holds layers can read the text that passes through it.
 - Devices other than this one need the group code. The group link sets it once as a cookie.
 - The app refuses requests from other web sites (Origin check) and allows no inline script (Content Security Policy).
-- Only a page on the same device can change the group code (pair link). The app checks the Host header too, so a web site cannot use DNS rebinding to reach it.
+- Only a page on the same device can create, join or leave a room. The app checks the Host header too, so a web site cannot use DNS rebinding to reach it.
+- A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. This stops guessing, but it is not strong security: use rooms only on a network you trust.
 - Traffic between devices is not encrypted yet. Use it only on a network you trust.
 
 ## Tests

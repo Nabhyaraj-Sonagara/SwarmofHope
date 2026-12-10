@@ -9,13 +9,18 @@
     POST /api/settings             {"mode": "spread" | "fewest"}
     POST /api/models/select        {"id": ...}
     POST /api/models/download      {"repo": "owner/name"} from Hugging Face
-    POST /api/join                 a worker tells the coordinator where it is
+    POST /api/join                 a worker or room member tells the room host where it is
+    POST /api/room/create          make a room on this device -> {"code": "K7Q2PM"}   (this device only)
+    POST /api/room/join            {"code": "K7Q2PM"} join a room                     (this device only)
+    POST /api/room/leave           leave the room, run models alone again             (this device only)
+    GET  /join?code=K7Q2PM         a page that asks, then joins that room             (this device only)
     GET  /weights/<model>/<file>   byte ranges of weight files, for workers
     POST /v1/chat/completions      OpenAI-compatible (stream or not)
     GET  /v1/models
 
 Requests from this device are always allowed. Requests from other devices need the
 group code (the link the app shows has it), so only people you give the link to can use it.
+Room members may also join and fetch weights with the room code. Wrong codes are rate-limited.
 """
 from __future__ import annotations
 
@@ -30,7 +35,7 @@ import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, hub, sysinfo
+from . import __version__, hub, rooms, sysinfo
 from .coordinator import Coordinator, render_chat
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -75,8 +80,26 @@ class Handler(BaseHTTPRequestHandler):
         c = SimpleCookie(self.headers.get("Cookie", ""))
         return c["soh_code"].value if "soh_code" in c else ""
 
-    def _allowed(self) -> bool:
-        return self._local() or hmac.compare_digest(self._given_code(), self.coord.code)
+    def _allowed(self, room_too: bool = False) -> bool:
+        """The request may go on. room_too: the room code also counts (joins and weights)."""
+        if self._local():
+            return True
+        ip, c = self.client_address[0], self.coord
+        if c.throttle.blocked(ip):
+            self._blocked = True
+            return False
+        given = self._given_code()
+        ok = hmac.compare_digest(given, c.code)
+        if not ok and room_too and c.role == "host":
+            ok = hmac.compare_digest(given, c.room["code"])
+        if not ok and given:
+            c.throttle.fail(ip)
+        return ok
+
+    def _refuse(self, msg: str = "wrong group code") -> None:
+        if getattr(self, "_blocked", False):
+            return self._error(429, "Too many wrong codes. Wait two minutes.")
+        return self._error(401, msg)
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
         self.send_response(code)
@@ -119,14 +142,14 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path.startswith("/weights/"):
             return self._weights(path)
-        if path == "/pair":
-            return self._pair_page(url.query)
+        if path in ("/join", "/pair"):
+            return self._room_page(url.query)
         if not self._allowed():
             if path in ("/", "/index.html"):
                 return self._send(401, _locked_page(), "text/html; charset=utf-8")
             if path.startswith("/static/") or path in ("/manifest.webmanifest", "/sw.js"):
                 return self._static(path)
-            return self._error(401, "This device needs the group link. Open the link that the app shows.")
+            return self._refuse("This device needs the group link. Open the link that the app shows.")
         if "code" in urllib.parse.parse_qs(url.query) and not self._local():
             # remember the code in a cookie, then drop it from the address bar
             return self._send(303, b"", "text/plain", {
@@ -144,46 +167,51 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"object": "list", "data": data})
         return self._static(path)
 
-    def _pair_page(self, query: str) -> None:
-        """Ask the person on this device to use another app's group code. Only this device can open it."""
+    def _room_page(self, query: str) -> None:
+        """Ask the person on this device to join a room. Only this device can open it."""
         if not self._local():
-            return self._error(403, "Open the pair link on the device that should join.")
-        code = urllib.parse.parse_qs(query).get("code", [""])[0]
-        if not code or not all(ch.isalnum() or ch in "-_" for ch in code) or len(code) > 64:
-            return self._error(400, "This pair link has no valid group code.")
-        esc = html.escape(code)
+            return self._error(403, "Open this link on the device that should join the room.")
+        try:
+            code = rooms.normalize(urllib.parse.parse_qs(query).get("code", [""])[0])
+        except ValueError as e:
+            return self._error(400, str(e))
         page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Pair · SwarmofHope</title><link rel=stylesheet href=/static/tokens.css>"
+                "<title>Join Room · SwarmofHope</title><link rel=stylesheet href=/static/tokens.css>"
                 "<link rel=stylesheet href=/static/iris.css><link rel=stylesheet href=/static/app.css>"
                 "<body class='ir-root locked'><main class=locked__card>"
-                "<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>Join This Swarm?</h1>"
-                f"<p>This app will use the group code <b>{esc}</b>. Then this device and the app that showed the link "
-                "can use each other's memory. Phones and tablets that use this app's old link must open the new link.</p>"
-                "<form method=post action=/pair><input type=hidden name=code value='" + esc + "'>"
-                "<button class='ir-btn ir-btn--accent' type=submit>Use This Code</button></form></main></body>")
+                f"<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>Join Room {code}?</h1>"
+                "<p>This device will lend its memory to the host of this room. When you use this app yourself, "
+                "this device comes first.</p>"
+                f"<form method=post action=/join><input type=hidden name=code value='{code}'>"
+                "<button class='ir-btn ir-btn--accent' type=submit>Join Room</button></form></main></body>")
         self._send(200, page.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
-    def _pair_post(self) -> None:
+    def _room_post(self, path: str) -> None:
+        """Create, join or leave a room. These change this device, so only this device may ask."""
         if not self._local():
-            return self._error(403, "Only this device can change its group code.")
+            return self._error(403, "Only this device can create, join or leave its room.")
         if not self._same_origin():
             return self._error(403, "cross-site request refused")
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(min(n, 4096)).decode("utf-8", "replace") if n else ""
-        if "json" in (self.headers.get("Content-Type") or ""):
-            try:
-                code = str(json.loads(raw or "{}").get("code", ""))
-            except ValueError:
-                code = ""
-        else:
-            code = urllib.parse.parse_qs(raw).get("code", [""])[0]
+        is_json = "json" in (self.headers.get("Content-Type") or "") or path.startswith("/api/")
         try:
-            self.coord.set_code(code)
+            body = json.loads(raw or "{}") if is_json else {k: v[0] for k, v in urllib.parse.parse_qs(raw).items()}
+        except ValueError:
+            body = {}
+        c = self.coord
+        try:
+            if path == "/api/room/create":
+                c.create_room()
+            elif path == "/api/room/leave":
+                c.leave_room()
+            else:  # /api/room/join, /join (form), /pair (old links)
+                c.join_room(str(body.get("code", "")))
         except ValueError as e:
             return self._error(400, str(e))
-        if "json" in (self.headers.get("Content-Type") or ""):
-            return self._json({"ok": True, "code": self.coord.code})
-        return self._send(303, b"", "text/plain", {"Location": "/"})
+        if not path.startswith("/api/"):
+            return self._send(303, b"", "text/plain", {"Location": "/"})
+        return self._json({"ok": True, "room": c.room_info()})
 
     def _join_info(self) -> dict:
         port = self.server.server_address[1]
@@ -193,8 +221,10 @@ class Handler(BaseHTTPRequestHandler):
             "code": c,
             "links": [f"http://{ip}:{port}/?code={c}" for ip in ips],
             "worker": f"swarmofhope worker --join {ips[0] if ips else '<this-ip>'}:{port} --code {c}",
-            # Open this on another device that runs the app, to give it this group code (then both pool).
-            "pair": f"http://127.0.0.1:{DEFAULT_HTTP_PORT}/pair?code={c}",
+            # In a room you host: open this on another device that runs the app, to join the room there.
+            "room_link": (f"http://127.0.0.1:{DEFAULT_HTTP_PORT}/join?code={self.coord.room['code']}"
+                          if self.coord.role == "host" else ""),
+            "room_worker": (f"swarmofhope worker --room {self.coord.room['code']}" if self.coord.role == "host" else ""),
             "lending": bool(self.coord.worker_port),
         }
 
@@ -220,8 +250,8 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body, ctype, extra)
 
     def _weights(self, path: str) -> None:
-        if not self._allowed():
-            return self._error(401, "wrong group code")
+        if not self._allowed(room_too=True):
+            return self._refuse()
         parts = path.split("/")
         if len(parts) != 4:
             return self._error(404, "not found")
@@ -260,10 +290,10 @@ class Handler(BaseHTTPRequestHandler):
     # ---- POST ----------------------------------------------------------------
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
-        if path == "/pair":
-            return self._pair_post()
-        if not self._allowed():
-            return self._error(401, "wrong group code")
+        if path in ("/join", "/pair") or path.startswith("/api/room/"):
+            return self._room_post(path)
+        if not self._allowed(room_too=path == "/api/join"):
+            return self._refuse()
         if not self._same_origin():
             return self._error(403, "cross-site request refused")
         try:

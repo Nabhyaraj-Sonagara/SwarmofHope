@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import socket
 import threading
 import time
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import discovery, protocol, sysinfo
+from . import discovery, protocol, rooms, sysinfo
 from .model import Config
 from .plan import layer_bytes_from_store
 from .weights import WeightStore
@@ -270,13 +271,19 @@ def split_layers(per: list[int], embed: int, head: int, budgets: list[int]) -> l
 class Coordinator:
     def __init__(self, models_dir: str, code: str = "", name: str | None = None, lend_local: bool = True,
                  grace_s: float = GRACE_S, local_max_mem: int = 0, discovery: bool = True,
-                 device_id: str | None = None, lend_network: bool | None = None):
+                 device_id: str | None = None, lend_network: bool | None = None, state_dir: str | None = None):
         self.models_dir = models_dir
         os.makedirs(models_dir, exist_ok=True)
+        # self.code opens this app's page on phones and tablets (the group link).
+        # self.room is the room this device is in: {"code", "role": "host" | "member"}, or None.
+        # Outside a room, this device runs models alone and lends itself to no one.
         self.code = code or uuid.uuid4().hex[:8]
+        self.room: dict | None = None
+        self.state_dir = state_dir  # where the room is kept between starts (None: not kept)
         self.grace_s = grace_s
         self.discovery = discovery
-        self.local_host = StageHost(name or sysinfo.device_name(), models_dir, self.code, local_max_mem, device_id)
+        self.local_host = StageHost(name or sysinfo.device_name(), models_dir, secrets.token_hex(16), local_max_mem,
+                                    device_id)
         self.lock = threading.RLock()
         self.gen_lock = threading.Lock()
         self.devices: dict[str, Device] = {}
@@ -305,9 +312,21 @@ class Coordinator:
         self._apps_told: set[str] = set()
         self._apps_joined: dict[str, float] = {}
         self.disc = {"listening": False, "error": "", "send_error": "", "heard": 0, "last_heard": None}
+        self._ignore: dict[str, float] = {}  # devices of other rooms, by id, until this time
+        self.throttle = rooms.Throttle()
+
+    @property
+    def link_code(self) -> str:
+        """The code this app sends to other devices: the room code in a room, else the group code."""
+        return self.room["code"] if self.room else self.code
+
+    @property
+    def role(self) -> str:
+        return self.room["role"] if self.room else ""
 
     # ---- life ---------------------------------------------------------------
     def start(self) -> None:
+        self._restore_room()
         self._spawn(self._heartbeat_loop)
         if self.lend_network:
             self._start_worker_server()
@@ -375,11 +394,11 @@ class Coordinator:
                         d.ctrl.close()
                         d.data.close()
                         d.host, d.port = host, port
-                        d.ctrl = RemoteLink(host, port, self.code, timeout=4)
-                        d.data = RemoteLink(host, port, self.code, timeout=30)
+                        d.ctrl = RemoteLink(host, port, self.link_code, timeout=4)
+                        d.data = RemoteLink(host, port, self.link_code, timeout=30)
                     return d
             d = Device(dev_id or f"{host}:{port}", name or host, host, port, "remote", source,
-                       RemoteLink(host, port, self.code, timeout=4), RemoteLink(host, port, self.code, timeout=30))
+                       RemoteLink(host, port, self.link_code, timeout=4), RemoteLink(host, port, self.link_code, timeout=30))
             self.devices[d.id] = d
         self._spawn(lambda: self._probe(d))
         return d
@@ -388,7 +407,16 @@ class Coordinator:
         try:
             info, _ = d.ctrl.call({"op": "info"})
         except LinkError as e:
-            d.error = "This device uses another group code." if "wrong group code" in str(e) else str(e)
+            wrong = "wrong group code" in str(e)
+            if wrong and d.source == "network":  # a device in another room: not ours, do not list it
+                with self.lock:
+                    if self.devices.get(d.id) is d:
+                        self.devices.pop(d.id)
+                    self._ignore[d.id] = time.time() + 30
+                d.ctrl.close()
+                d.data.close()
+                return
+            d.error = "This device is in another room or uses another code." if wrong else str(e)
             if d.state == "connecting":
                 d.state = "offline"
             return
@@ -409,6 +437,8 @@ class Coordinator:
             d.state, d.last_seen = "online", time.time()
         if first:
             self.log("join", f"{d.name} joined the swarm.")
+            if d.enabled:
+                self._invalidate(f"{d.name} joined")  # the next answer uses it too
 
     def remove_device(self, dev_id: str) -> None:
         with self.lock:
@@ -500,35 +530,99 @@ class Coordinator:
             return
         self.log("warn", "Cannot lend this device to other apps: no free TCP port near 7100.")
 
-    def set_code(self, code: str) -> None:
-        """Use another group code (to pool with another app). Saved for the next start."""
-        code = code.strip()
-        if not (4 <= len(code) <= 64) or not all(ch.isalnum() or ch in "-_" for ch in code):
-            raise ValueError("A group code has 4 to 64 letters, digits, - or _.")
+    # ---- rooms ------------------------------------------------------------------
+    def create_room(self) -> str:
+        """Make a new room with this device as its host. Returns the 6-character room code."""
+        code = rooms.new_code()
+        self._enter_room(code, "host")
+        return code
+
+    def join_room(self, code: str) -> None:
+        """Join the room with this code: lend this device to the room's host."""
+        code = rooms.normalize(code)
+        if self.room and self.room["code"] == code and self.room["role"] == "member":
+            return
+        if self.room and self.room["code"] == code and self.room["role"] == "host":
+            raise ValueError("This device is the host of that room.")
+        self._enter_room(code, "member")
+
+    def leave_room(self) -> None:
+        if not self.room:
+            return
+        self._clear_room()
+        self._save_room()
+        self.log("room", "This device left the room. It runs models alone now.")
+
+    def _enter_room(self, code: str, role: str) -> None:
+        if self.room:
+            self._clear_room()
         with self.lock:
-            self.code = code
+            self.room = {"code": code, "role": role, "since": time.time(), "host_name": ""}
             self.local_host.code = code
-            for d in self.devices.values():
-                for link in (d.ctrl, d.data):
-                    if isinstance(link, RemoteLink):
-                        link.code = code
-                        link.close()
+            self._ignore.clear()
             self._apps_told.clear()
+            self._apps_joined.clear()
+        self._save_room()
+        if role == "host":
+            self.log("room", f"Room {code} is open. Other devices on this network can join it with this code.")
+        else:
+            self.log("room", f"Looking for room {code} on this network…")
+
+    def _clear_room(self) -> None:
+        """Stop lending and drop the devices of the room."""
+        with self.lock:
+            remotes = [d for d in self.devices.values() if d.kind == "remote"]
+            self.room = None
+            self.local_host.code = secrets.token_hex(16)  # nobody else can use this device now
+            if self.local_host.owner and self.local_host.owner != self.local_host.id:
+                self.local_host.release(self.local_host.id)
+        for d in remotes:
+            self.remove_device(d.id)
+
+    def _room_file(self) -> str | None:
+        return os.path.join(self.state_dir, "room.json") if self.state_dir else None
+
+    def _save_room(self) -> None:
+        path = self._room_file()
+        if not path:
+            return
         try:
-            path = os.path.join(sysinfo.data_dir(), "group-code")
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w") as f:
-                f.write(code)
-            os.chmod(path, 0o600)
+            if self.room:
+                with open(path, "w") as f:
+                    json.dump({"code": self.room["code"], "role": self.room["role"]}, f)
+                os.chmod(path, 0o600)
+            elif os.path.exists(path):
+                os.remove(path)
         except OSError:
             pass
-        self.log("join", "This app now uses the new group code.")
-        for d in list(self.devices.values()):
-            if d.kind == "remote":
-                threading.Thread(target=self._probe, args=(d,), daemon=True).start()
+
+    def _restore_room(self) -> None:
+        path = self._room_file()
+        if not path or not os.path.isfile(path) or self.room:
+            return
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+            self._enter_room(rooms.normalize(saved["code"]), "host" if saved.get("role") == "host" else "member")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def room_info(self) -> dict | None:
+        if not self.room:
+            return None
+        with self.lock:
+            members = [d.name for d in self.devices.values() if d.kind == "remote" and d.state != "offline"]
+        info = {"code": self.room["code"], "role": self.room["role"], "host_name": self.room.get("host_name", "")}
+        if self.room["role"] == "host":
+            info["members"] = members
+        else:
+            info["connected"] = bool(self.local_host.last_contact and time.time() - self.local_host.last_contact < 10)
+            info["lent_to"] = self.local_host.owner_name if self.local_host.owner not in ("", self.local_host.id) else ""
+        return info
 
     def _join_app(self, ip: str, msg: dict) -> None:
-        """Another app is on the network: offer it this device's layers (it accepts only our group code)."""
+        """A room host is on the network: offer it this device. The host accepts only its own room code."""
         key = str(msg.get("id", ip))
         if time.time() - self._apps_joined.get(key, 0) < 10:
             return
@@ -536,18 +630,22 @@ class Coordinator:
         import urllib.error
         import urllib.request
 
+        room = self.room
+        if not room or room["role"] != "member":
+            return
         body = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id, "name": self.local_host.name,
                 "port": self.worker_port, "platform": sysinfo.platform_label()}
         try:
             req = urllib.request.Request(f"http://{ip}:{int(msg.get('http_port', 8470))}/api/join",
                                          data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json", "X-Swarm-Code": self.code})
+                                         headers={"Content-Type": "application/json", "X-Swarm-Code": room["code"]})
             urllib.request.urlopen(req, timeout=4).read()
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and key not in self._apps_told:
+            if room.get("host_name") != msg.get("name") or key not in self._apps_told:
+                room["host_name"] = str(msg.get("name", ip))[:64]
                 self._apps_told.add(key)
-                self.log("warn", f"Found the app on {msg.get('name', ip)}, but it uses another group code. To pool "
-                                 "the two devices, open its pair link on this device (Add Device on that app).")
+                self.log("room", f"Joined room {room['code']}, hosted by {room['host_name']}.")
+        except urllib.error.HTTPError:
+            pass  # a host of another room
         except Exception:
             pass
 
@@ -559,9 +657,9 @@ class Coordinator:
             if self.http_port:
                 err = discovery.send(sock, {"app": "swarmofhope", "v": 1, "kind": "app", "id": self.local_host.id,
                                             "name": self.local_host.name, "http_port": self.http_port,
-                                            "worker_port": self.worker_port})
+                                            "worker_port": self.worker_port, "room": self.role == "host"})
                 local = self.devices.get(self.local_host.id)
-                if self.worker_port and local is not None and local.enabled:
+                if self.role == "member" and self.worker_port and local is not None and local.enabled:
                     discovery.send(sock, {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id,
                                           "name": self.local_host.name, "port": self.worker_port,
                                           "platform": sysinfo.platform_label()})
@@ -589,11 +687,16 @@ class Coordinator:
                 continue
             if msg["kind"] == "app":
                 local = self.devices.get(self.local_host.id)
-                if self.worker_port and local is not None and local.enabled:
+                if (self.role == "member" and msg.get("room") and self.worker_port
+                        and local is not None and local.enabled):
                     threading.Thread(target=self._join_app, args=(ip, msg), daemon=True).start()
                 continue
             self.disc["heard"] += 1
             self.disc["last_heard"] = time.time()
+            if self.role != "host":
+                continue  # only a room host splits a model over other devices
+            if self._ignore.get(msg.get("id", ""), 0) > time.time():
+                continue
             with self.lock:
                 known = self.devices.get(msg.get("id", ""))
             port = int(msg.get("port", DEFAULT_PORT))
@@ -832,6 +935,7 @@ class Coordinator:
                 "stats": dict(self.stats),
                 "events": list(self.events[-20:]),
                 "downloads": dict(self.downloads),
+                "room": self.room_info(),
                 "discovery": dict(self.disc, port=discovery.DISCOVERY_PORT,
                                   lan=[ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]),
             }

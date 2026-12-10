@@ -29,7 +29,7 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from swarmofhope import protocol, sysinfo  # noqa: E402
+from swarmofhope import protocol, rooms, sysinfo  # noqa: E402
 from swarmofhope.coordinator import Coordinator, split_layers  # noqa: E402
 from swarmofhope.model import Stage  # noqa: E402
 from swarmofhope.server import serve  # noqa: E402
@@ -215,25 +215,40 @@ def main() -> int:
         st = json.load(urllib.request.urlopen(base + "/api/status", timeout=5))
         check("this device needs no code", "devices" in st)
 
-        print("\n8. discovery by broadcast")
-        coord2 = Coordinator(models, code="", discovery=True, device_id="test-coordinator-2")
+        print("\n8. a room host finds workers of its room by broadcast")
+        alone = Coordinator(models, code="alone-1", discovery=True, device_id="test-alone", lend_network=False)
+        alone.start()
+        coord2 = Coordinator(models, code="", discovery=True, device_id="test-coordinator-2", lend_network=False)
         coord2.start()
-        port4 = free_port()
-        p4 = start_worker(tmp, port4, "worker-broadcast", host="0.0.0.0")
-        procs.append(p4)
-        found = wait_online(coord2, 2, timeout=8)
-        if found:
-            check("a worker was found without an address", True)
+        room2 = coord2.create_room()
+        check("a room code has 6 easy-to-read letters and digits",
+              len(room2) == 6 and all(ch in rooms.ALPHABET for ch in room2), room2)
+        p4 = start_worker(tmp, free_port(), "worker-room", ["--room", room2.lower()], host="0.0.0.0")
+        p4b = start_worker(tmp, free_port(), "worker-other-room", ["--room", "ZZZ999"], host="0.0.0.0")
+        procs += [p4, p4b]
+        t_end = time.time() + 10
+        while time.time() < t_end and not any(d.name == "worker-room" and d.state == "online" for d in coord2.devices.values()):
+            time.sleep(0.2)
+        if any(d.name == "worker-room" and d.state == "online" for d in coord2.devices.values()):
+            check("the room host found the worker of its room", True)
+            time.sleep(3)
+            check("a worker of another room is not listed",
+                  not any(d.name == "worker-other-room" for d in coord2.devices.values()))
+            check("an app with no room uses no other device", list(alone.devices) == ["test-alone"], list(alone.devices))
         else:
             print("  SKIP  no broadcast on this network (add devices by address there)")
         coord2.stop()
+        alone.stop()
+        for p in (p4, p4b):
+            p.terminate()
 
-        print("\n9. a worker hears the app's beacon and joins it over HTTP")
-        coord3 = Coordinator(models, code="join-test", discovery=True, device_id="test-coordinator-3")
+        print("\n9. a worker hears the room host's beacon and joins it over HTTP")
+        coord3 = Coordinator(models, code="join-test", discovery=True, device_id="test-coordinator-3", lend_network=False)
         coord3._discovery_loop = lambda: None  # this app hears no worker beacons (like a blocked firewall)
         srv3 = serve(coord3, "0.0.0.0", 0)
         coord3.start()
-        p5 = start_worker(tmp, free_port(), "worker-joins", ["--code", "join-test"], host="0.0.0.0")
+        room3 = coord3.create_room()
+        p5 = start_worker(tmp, free_port(), "worker-joins", ["--room", room3], host="0.0.0.0")
         procs.append(p5)
         if wait_online(coord3, 2, timeout=10):
             check("the worker joined by itself", any(d.name == "worker-joins" for d in coord3.devices.values()))
@@ -241,71 +256,103 @@ def main() -> int:
             print("  SKIP  no broadcast on this network")
         srv3.shutdown()
         coord3.stop()
+        p5.terminate()
 
-        print("\n10. two apps lend to each other after pairing")
-        ca = Coordinator(models, code="apple-1111", device_id="app-a", name="App A")
+        print("\n10. rooms: one app runs a model alone, then another app joins its room")
+        state_a = os.path.join(tmp, "state-a")
+        ca = Coordinator(models, code="apple-1111", device_id="app-a", name="App A", state_dir=state_a)
         cb = Coordinator(models, code="berry-2222", device_id="app-b", name="App B")
         sa, sb = serve(ca, "0.0.0.0", 0), serve(cb, "0.0.0.0", 0)
+        base_a, base_b = f"http://127.0.0.1:{sa.server_address[1]}", f"http://127.0.0.1:{sb.server_address[1]}"
         ca.start(); cb.start()
-        check("each app lends on a TCP port", bool(ca.worker_port and cb.worker_port), f"{ca.worker_port}, {cb.worker_port}")
-        time.sleep(5)
-        b_in_a = ca.devices.get("app-b")
-        check("with different codes, the apps do not use each other",
-              b_in_a is None or b_in_a.state != "online", b_in_a.error if b_in_a else "not listed")
-        # pair: on device B, open A's pair link and press the button (a form POST from this device)
-        page = urllib.request.urlopen(f"http://127.0.0.1:{sb.server_address[1]}/pair?code=apple-1111", timeout=5).read()
-        check("the pair page asks first", b"Use This Code" in page and cb.code == "berry-2222")
+        body = {"messages": [{"role": "user", "content": "room"}], "max_tokens": 6, "temperature": 0}
+
+        def answer_devices(base: str):
+            events = [json.loads(l[6:]) for l in post(base, "/api/chat", body).read().splitlines() if l.startswith(b"data: ")]
+            done = [e for e in events if e.get("type") == "done"]
+            return (done[0].get("devices") if done else None), events[-1:]
+
+        devs, last = answer_devices(base_a)
+        check("with no room, the app runs the model on this device only", devs == ["App A"], devs or last)
+        r = json.loads(post(base_a, "/api/room/create", {}).read())
+        code_a = r["room"]["code"]
+        check("this device can create a room", rooms.is_code(code_a) and ca.role == "host", code_a)
+        st = json.loads(urllib.request.urlopen(base_a + "/api/status", timeout=5).read())
+        check("status shows the room and its join link",
+              st["room"]["code"] == code_a and st["join"]["room_link"].endswith(f"/join?code={code_a}"))
         try:
-            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
-                                   data=b"code=evil-0000", headers={"Origin": "http://evil.example",
-                                   "Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
-            check("another web site cannot change the code", False)
+            urllib.request.urlopen(urllib.request.Request(base_a + "/api/room/create", method="POST", data=b"{}",
+                                   headers={"Origin": "http://evil.example", "Content-Type": "application/json"}), timeout=5)
+            check("another web site cannot create a room", False)
         except urllib.error.HTTPError as e:
-            check("another web site cannot change the code", e.code == 403 and cb.code == "berry-2222")
+            check("another web site cannot create a room", e.code == 403)
+        time.sleep(3)
+        check("an app outside the room does not join it", "app-b" not in ca.devices, list(ca.devices))
+        page = urllib.request.urlopen(f"{base_b}/join?code={code_a.lower()}", timeout=5).read()
+        check("the join page asks first", f"Join Room {code_a}?".encode() in page and cb.room is None)
+        for name, hdrs in (("another web site", {"Origin": "http://evil.example"}),
+                           ("a DNS-rebinding page", {"Host": "rebind.example:8470"})):
+            try:
+                urllib.request.urlopen(urllib.request.Request(base_b + "/join", method="POST", data=f"code={code_a}".encode(),
+                                       headers={**hdrs, "Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
+                check(f"{name} cannot join a room", False)
+            except urllib.error.HTTPError as e:
+                check(f"{name} cannot join a room", e.code == 403 and cb.room is None)
         try:
-            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
-                                   data=b"code=evil-0000", headers={"Host": "rebind.example:8470",
-                                   "Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
-            check("a DNS-rebinding page cannot change the code", False)
+            post(base_b, "/api/room/join", {"code": "12345"})
+            check("a bad room code is refused", False)
         except urllib.error.HTTPError as e:
-            check("a DNS-rebinding page cannot change the code", e.code == 403 and cb.code == "berry-2222")
-        opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,),
-                                                  {"redirect_request": lambda *a, **k: None}))
-        try:
-            opener.open(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
-                        data=b"code=apple-1111", headers={"Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
-        except urllib.error.HTTPError:
-            pass
-        check("pairing set the code", cb.code == "apple-1111" and cb.local_host.code == "apple-1111")
+            check("a bad room code is refused", e.code == 400)
+        post(base_b, "/api/room/join", {"code": code_a})
+        check("the other app joined the room", cb.role == "member" and cb.room["code"] == code_a)
         t_end = time.time() + 20
         while time.time() < t_end and not (ca.devices.get("app-b") and ca.devices["app-b"].state == "online"):
             time.sleep(0.2)
         if ca.devices.get("app-b") and ca.devices["app-b"].state == "online":
-            check("app A found app B's device", True)
-            body = {"messages": [{"role": "user", "content": "pool"}], "max_tokens": 6, "temperature": 0}
-            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sa.server_address[1]}", "/api/chat", body).read().splitlines()
-                      if l.startswith(b"data: ")]
-            done = [e for e in events if e.get("type") == "done"]
-            check("app A answered with app B's memory", bool(done) and "App B" in done[0].get("devices", []),
-                  done[0].get("devices") if done else events[-1:])
-            info = cb.local_host.info()
-            check("app B shows that it is lent to app A", info["owner"] == "app-a" and info["owner_name"] == "App A")
-            # B now uses its own device: it comes first, and A stops using it
-            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sb.server_address[1]}", "/api/chat", body).read().splitlines()
-                      if l.startswith(b"data: ")]
-            check("app B can still use its own device", any(e.get("type") == "done" for e in events),
-                  events[-1:] if events else "")
-            check("app B took its device back", cb.local_host.owner in ("app-b", ""))
-            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sa.server_address[1]}", "/api/chat", body).read().splitlines()
-                      if l.startswith(b"data: ")]
-            done = [e for e in events if e.get("type") == "done"]
-            check("app A goes on without app B while app B is in use",
-                  bool(done) and "App B" not in done[0].get("devices", []), done[0].get("devices") if done else events[-1:])
+            check("the room host found the member", True)
+            devs, last = answer_devices(base_a)
+            check("the room host split the model over both devices", devs == ["App A", "App B"], devs or last)
+            info = cb.room_info()
+            check("the member shows the host and that it is lent", info["host_name"] == "App A" and info["lent_to"] == "App A",
+                  info)
+            check("the member uses only its own device", [d.id for d in cb.candidates()] == ["app-b"])
+            devs, last = answer_devices(base_b)
+            check("the member can still use its own device, and it comes first", devs == ["App B"], devs or last)
+            devs, last = answer_devices(base_a)
+            check("the host goes on without the member while it is in use", devs == ["App A"], devs or last)
+            post(base_b, "/api/room/leave", {})
+            check("the member can leave the room", cb.room is None and cb.room_info() is None)
+            ca.local_host.last_use = 0
+            ok = False
+            for _ in range(30):
+                d = ca.devices.get("app-b")
+                if d is None or d.state == "offline" or d.error:
+                    ok = True
+                    break
+                time.sleep(0.5)
+            check("after it leaves, the host cannot use the member", ok)
         else:
             print("  SKIP  no broadcast on this network")
         for x in (sa, sb):
             x.shutdown()
         ca.stop(); cb.stop()
+        ca2 = Coordinator(models, code="apple-1111", device_id="app-a", name="App A", state_dir=state_a,
+                          discovery=False, lend_network=False)
+        ca2.start()
+        check("the room stays after a restart", ca2.room and ca2.room["code"] == code_a and ca2.role == "host")
+        ca2.leave_room()
+        check("leaving the room is saved too", not os.path.exists(os.path.join(state_a, "room.json")))
+        ca2.stop()
+
+        print("\n11. wrong codes are rate-limited")
+        th = rooms.Throttle(limit=10, window=60, block=120)
+        for _ in range(9):
+            th.fail("192.0.2.9")
+        check("nine wrong codes are allowed", not th.blocked("192.0.2.9"))
+        th.fail("192.0.2.9")
+        check("the tenth wrong code blocks that address", th.blocked("192.0.2.9") and not th.blocked("192.0.2.10"))
+        th.fail("127.0.0.1")
+        check("this device is never blocked", not th.blocked("127.0.0.1"))
     finally:
         for p in procs:
             if p.poll() is None:

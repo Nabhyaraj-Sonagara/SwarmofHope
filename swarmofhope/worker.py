@@ -1,6 +1,7 @@
 """A worker: a device that lends its memory and CPU to the swarm.
 
     swarmofhope worker                     # find the coordinator on this network by itself
+    swarmofhope worker --room K7Q2PM
     swarmofhope worker --join 192.168.1.20:8470 --code abcd1234
 
 A worker starts empty. The coordinator tells it which layers to hold
@@ -33,7 +34,7 @@ import urllib.request
 
 import numpy as np
 
-from . import discovery, protocol, sysinfo
+from . import discovery, protocol, rooms, sysinfo
 from .discovery import DISCOVERY_PORT
 from .model import Config, Stage
 from .weights import RemoteWeightStore, WeightStore
@@ -203,12 +204,18 @@ class StageHost:
         return {"ok": False, "error": f"unknown op {op!r}"}, None
 
 
+_THROTTLE = rooms.Throttle()  # wrong codes per address, so a short room code cannot be guessed
+
+
 class _Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
         sock: socket.socket = self.request
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         host: StageHost = self.server.host  # type: ignore[attr-defined]
+        ip = self.client_address[0]
         while True:
+            if _THROTTLE.blocked(ip):
+                return
             try:
                 h, array = protocol.recv(sock)
             except (ConnectionError, OSError, ValueError):
@@ -217,6 +224,8 @@ class _Handler(socketserver.BaseRequestHandler):
                 reply, out = host.handle(h, array)
             except Exception as e:  # report the error and keep serving
                 reply, out = {"ok": False, "error": f"{type(e).__name__}: {e}"}, None
+            if reply.get("error") == "wrong group code":
+                _THROTTLE.fail(ip)
             try:
                 protocol.send(sock, reply, out)
             except OSError:
@@ -262,9 +271,11 @@ def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.
                 continue
             key = m.get("id", ip)
             addr = (ip, int(m.get("http_port", 8470)))
+            if not m.get("room"):
+                continue  # only room hosts take workers that they find
             if apps.get(key) != addr:
                 apps[key] = addr
-                say(f"found the app '{m.get('name', '?')}' at {ip}:{addr[1]}.")
+                say(f"found a room host, '{m.get('name', '?')}', at {ip}:{addr[1]}.")
 
     threading.Thread(target=listen, daemon=True).start()
     msg = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": host.id, "name": host.name,
@@ -288,19 +299,19 @@ def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.
                                              headers={"Content-Type": "application/json", "X-Swarm-Code": host.code})
                 urllib.request.urlopen(req, timeout=4).read()
             except urllib.error.HTTPError as e:
-                if e.code == 401 and not hint_told:
+                if e.code in (401, 429) and join and not hint_told:
                     hint_told = True
-                    say(f"{url} refused the join: the group code is wrong or missing (use --code).")
+                    say(f"{url} refused the join: the room code or group code is wrong or missing.")
             except Exception:
                 pass
         if not hint_told and host.last_contact == 0 and time.time() - started > 20:
             hint_told = True
-            if apps and not host.code:
-                say("an app is on this network, but it has not connected yet. Check that this device allows "
-                    f"incoming TCP on port {port}, or restart with --code <group code> to join it directly.")
+            if apps and host.code:
+                say("a room host is on this network, but none took this device. Check the room code, and that this "
+                    f"device allows incoming TCP on port {port}.")
             else:
-                say("no app has connected yet. Check that the app runs on the same Wi-Fi, run `swarmofhope doctor` "
-                    "on both devices, or use --join <app-address>:8470 --code <group code>.")
+                say("no room host has taken this device yet. Check that the app runs on the same Wi-Fi and has a "
+                    "room open, run `swarmofhope doctor` on both devices, or use --join <app-address>:8470 --code <code>.")
         if host.last_contact and not getattr(host, "_told_contact", False):
             host._told_contact = True  # type: ignore[attr-defined]
             say("an app connected. This device is in the swarm.")
@@ -313,11 +324,17 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--join", help="coordinator address (host:port) if broadcast does not work on this network")
-    ap.add_argument("--code", default="", help="group code shown in the app; the worker then refuses other coordinators")
+    ap.add_argument("--room", default="", help="room code (6 letters and digits) of the room to join")
+    ap.add_argument("--code", default="", help="group code shown in the app (use with --join)")
     ap.add_argument("--max-mem", type=float, default=0, help="most memory to use, in GB (default: what is free)")
     ap.add_argument("--models", default=os.path.join(sysinfo.data_dir(), "models"),
                     help="folder with local model copies (optional; else weights come from the coordinator)")
     args = ap.parse_args(argv)
+    if args.room:
+        try:
+            args.code = rooms.normalize(args.room)
+        except ValueError as e:
+            ap.error(str(e))
     host = StageHost(args.name, args.models, args.code, int(args.max_mem * 2**30))
     server = WorkerServer((args.host, args.port), host)
     stop = threading.Event()
@@ -325,8 +342,11 @@ def main(argv: list[str] | None = None) -> None:
     free = sysinfo.free_memory() / 2**30
     print(f"[worker] {args.name}: {free:.1f} GB free, {sysinfo.cpu_count()} CPUs, listening on port {args.port}. "
           f"Waiting for a coordinator…", flush=True)
-    if not args.code:
-        print("[worker] no group code set: any coordinator on this network can use this device.", flush=True)
+    if args.room:
+        print(f"[worker] looking for room {args.code} on this network…", flush=True)
+    elif not args.code:
+        print("[worker] no room code: only an app that adds this device by address can use it. "
+              "Use --room <code> to join a room.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

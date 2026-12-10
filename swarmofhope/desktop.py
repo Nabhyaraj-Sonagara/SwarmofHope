@@ -23,7 +23,8 @@ def _start():
     from .server import DEFAULT_HTTP_PORT, serve
 
     models = os.environ.get("SWARMOFHOPE_MODELS") or os.path.join(sysinfo.data_dir(), "models")
-    coord = Coordinator(models, code=os.environ.get("SWARMOFHOPE_CODE") or _saved_code())
+    coord = Coordinator(models, code=os.environ.get("SWARMOFHOPE_CODE") or _saved_code(),
+                        state_dir=sysinfo.data_dir())
     srv = serve(coord, "0.0.0.0", DEFAULT_HTTP_PORT)
     coord.start()
     return coord, f"http://127.0.0.1:{srv.server_address[1]}/"
