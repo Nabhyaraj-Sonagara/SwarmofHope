@@ -6,6 +6,8 @@ Checks:
   3. wait_for_pages() stops when no page polls, and waits while pages poll
   4. a second `swarmofhope app` opens a window on the running app and starts no coordinator
   5. the server records polls from this device
+  6. the app's own name and icon: _identity() before `import webview`, icon passed to start(),
+     the retry order for an older pywebview, and every icon file with its sizes
 
 Opens no real window or browser. Runs on Linux, macOS and Windows.   Run:  python -m tests.test_desktop
 """
@@ -14,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import struct
 import sys
 import tempfile
 import threading
@@ -166,6 +169,77 @@ def main() -> int:
     coord.stop()
     srv.shutdown()
     fake.shutdown()
+
+    print("6. the app's own name and icon")
+    from swarmofhope import APP_NAME
+    check("the display name is Swarm of Hope", APP_NAME == "Swarm of Hope")
+    order, starts = [], []
+
+    class FakeWebview(types.ModuleType):
+        def create_window(self, title, url, **kw):
+            order.append(("window", title))
+
+        def start(self, **kw):
+            starts.append(dict(kw))
+            if "icon" in kw and fail_icon[0]:
+                raise TypeError("unexpected keyword argument 'icon'")
+            if kw and fail_all[0]:
+                raise TypeError("unexpected keyword argument")
+
+    fail_icon, fail_all = [False], [False]
+    real_identity, real_mod = desktop._identity, sys.modules.get("webview")
+
+    def fake_identity():
+        order.append(("identity", ""))
+        return []
+
+    desktop._identity = fake_identity
+    try:
+        sys.modules["webview"] = FakeWebview("webview")  # stands in for pywebview: opens no window
+        ok = desktop._webview("http://x/")
+        check("the window opens with the app's name", ok and ("window", APP_NAME) in order, order)
+        check("_identity() runs before the window", order and order[0][0] == "identity", order)
+        check("start() gets the icon", starts and starts[0].get("icon") == desktop.window_icon(), starts)
+        starts.clear(); fail_icon[0] = True
+        desktop._webview("http://x/")
+        check("an older pywebview: start() again without icon", len(starts) == 2 and "icon" not in starts[1]
+              and "storage_path" in starts[1], starts)
+        starts.clear(); fail_all[0] = True
+        desktop._webview("http://x/")
+        check("a very old pywebview: start() with no options", len(starts) == 3 and starts[2] == {}, starts)
+    finally:
+        desktop._identity = real_identity
+        if real_mod is not None:
+            sys.modules["webview"] = real_mod
+        else:
+            sys.modules.pop("webview", None)
+    try:
+        steps = desktop._identity()
+        check("_identity() never raises", isinstance(steps, list), steps)
+    except Exception as e:
+        check("_identity() never raises", False, repr(e))
+    if sys.platform == "win32":
+        check("Windows: the window gets its own taskbar group", "app-id" in steps, steps)
+
+    def png_size(path):
+        with open(path, "rb") as f:
+            head = f.read(24)
+        return struct.unpack(">II", head[16:24]) if head[:8] == b"\x89PNG\r\n\x1a\n" else None
+
+    icons = desktop.ICONS
+    for name, size in (("icon-1024.png", 1024), ("icon-512.png", 512), ("icon-192.png", 192), ("apple-touch-icon.png", 180),
+                       ("app-icon-1024.png", 1024), ("app-icon-512.png", 512)):
+        check(f"{name} is {size} x {size}", png_size(os.path.join(icons, name)) == (size, size))
+    with open(os.path.join(icons, "icon.ico"), "rb") as f:
+        data = f.read()
+    _, kind, n = struct.unpack("<HHH", data[:6])
+    sizes = sorted((data[6 + 16 * i] or 256) for i in range(n))
+    check("icon.ico has 16 to 256 px", kind == 1 and sizes == [16, 24, 32, 48, 64, 128, 256], sizes)
+    with open(os.path.join(icons, "mark.svg")) as f:
+        svg = f.read()
+    check("mark.svg is the new mark", "<title>Swarm of Hope</title>" in svg and svg.count("<circle") == 6
+          and svg.count("<line") == 6 and "<polygon" in svg)
+    check("the window icon file exists", os.path.isfile(desktop.window_icon()))
     print("ALL PASS" if not failures else f"{failures} FAILED")
     return 1 if failures else 0
 

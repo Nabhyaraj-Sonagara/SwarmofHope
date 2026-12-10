@@ -1,8 +1,12 @@
-# SwarmofHope
+# Swarm of Hope
+
+<img src="swarmofhope/web/icons/app-icon-512.png" width="96" height="96" alt="The Swarm of Hope mark: a star with six connected devices around it">
 
 Run one language model over many small devices on your own network.
 
 Each device holds some of the model's layers. The device that runs the app sends each token through the devices in turn, like a relay. If a device leaves while it answers, the other devices take its layers and the answer continues. No cloud service is used.
+
+The mark is a star (the light) with six devices around it, joined in a ring. The app, the command and the data folders keep the short name `swarmofhope`.
 
 This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama and Qwen2 models today. The MoE, 4-bit and batch goals of the brief come later.
 
@@ -10,7 +14,7 @@ This is the working prototype for the design in [concepts_brief.md](concepts_bri
 
 ### macOS: the app
 
-Download `SwarmofHope-<version>-arm64.dmg` from the latest successful run of the [Mac app (.dmg) workflow](https://github.com/Nabhyaraj-Sonagara/SwarmofHope/actions/workflows/macos-dmg.yml) (under Artifacts; you must be signed in to GitHub), or from a release. Open the .dmg and drag **SwarmofHope** to **Applications**.
+Download `SwarmofHope-<version>-arm64.dmg` from the latest successful run of the [Mac app (.dmg) workflow](https://github.com/Nabhyaraj-Sonagara/SwarmofHope/actions/workflows/macos-dmg.yml) (under Artifacts; you must be signed in to GitHub), or from a release. Open the .dmg and drag **SwarmofHope** to **Applications**. The app shows its name as Swarm of Hope.
 
 The app is not notarized. The first time, right-click the app in Applications and pick **Open**, then pick **Open** again. macOS asks if the app can find devices on your local network: pick **Allow**.
 
@@ -22,7 +26,7 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
-The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds SwarmofHope to the app menu. It does not use sudo. It runs a self test at the end.
+The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds Swarm of Hope to the app menu. It does not use sudo. It runs a self test at the end.
 
 - To install a worker only (smaller, no tokenizer):
   `curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | SWARMOFHOPE_ROLE=worker bash`
@@ -34,7 +38,7 @@ The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command 
 irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 ```
 
-The installer adds SwarmofHope to the Start menu.
+The installer adds Swarm of Hope to the Start menu.
 
 ### From source
 
@@ -45,7 +49,7 @@ swarmofhope selftest
 
 ## Use
 
-1. Start the app: open SwarmofHope from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
+1. Start the app: open Swarm of Hope from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
    - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
@@ -58,7 +62,7 @@ To use the app on a phone or tablet, open the link under **Use on a phone** (in 
 
 ### Rooms
 
-A room lets other devices on the same network lend their memory to one device, the **room host**. The host downloads the model and splits it over the devices in the room. Each device gets only its own layers from the host.
+A room lets other devices on the same network lend their memory to one device, the **room host**. The host downloads the model and splits it over the devices in the room. Each device gets only its own layers from the host. Every device in the room can chat with the room's model.
 
 1. **Create a room** on the host: `swarmofhope app --new-room`, or the API `POST /api/room/create`. You get a 6-character code, for example `K7Q2PM` (no 0, O, 1 or I).
 2. **Join the room** on each other device, with that code:
@@ -67,12 +71,19 @@ A room lets other devices on the same network lend their memory to one device, t
 3. In a few seconds the host lists the device, and the next answer uses it.
 4. **Leave the room**: `swarmofhope app --leave-room` or `POST /api/room/leave`. The device then runs models alone again.
 
+Chat in a room:
+- Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
+- The host answers one question at a time. Questions from the host, its phones and the members wait in one queue, in the order they arrive at the host. A waiting question shows how many questions are before it. At most 20 questions can wait.
+- Each chat shows only on the device that asked: it stays in that browser. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
+- A member sends the room code only to a host that first proves that it knows the code (`GET /api/room/hello`: a challenge with an HMAC of a slow PBKDF2 key).
+- The host and the members need version 0.3.0 or later.
+
 Rules:
-- Only the host splits a model over other devices. A member lends its device to the host, and uses only its own device for its own questions.
-- A device always comes first for its own app. When you ask a question on a member, it takes its device back, and the host goes on without it. Another app uses a device only when that device is free, or idle for 2 minutes.
+- Only the host splits a model over other devices. A member lends its device to the host, if lending is on.
+- Another app uses a device only when that device is free, or idle for 2 minutes. When the member's own OpenAI API (`/v1`) runs a model on the member, the member takes its device back.
 - The room stays after a restart, until you leave it.
 - Only a page or program on the device itself can create, join or leave a room on that device.
-- `/api/status` gives `room` (code, role, host, members) and `join.room_link` for the UI.
+- `/api/status` gives `room` (code, role, host, members; on a member also `host_model` and `host_connected`), `queue` (`answering`, `waiting`) and `join.room_link` for the UI.
 
 ### How devices find each other
 
@@ -83,7 +94,7 @@ Rules:
 - If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
 
 Common blocks:
-- **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, allow incoming connections for it.
+- **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started Swarm of Hope from (Terminal or Swarm of Hope). If the firewall is on, allow incoming connections for it.
 - **Windows:** allow Python through Windows Defender Firewall on private networks.
 - **Wi-Fi with client isolation** (many school, office and hotel networks, and some phone hotspots) blocks devices from seeing each other. Use `--join`, or a home router or hotspot that allows it.
 
@@ -112,7 +123,7 @@ curl http://127.0.0.1:8470/v1/chat/completions \
   -d '{"messages":[{"role":"user","content":"Hello"}],"stream":false}'
 ```
 
-From another device, send the group code as `Authorization: Bearer <code>`.
+From another device, send the group code as `Authorization: Bearer <code>`. The room code does not open `/v1`. On a room member, `/v1` uses the member's own model; the chat in the app uses the room's model.
 
 ## Design
 
@@ -131,15 +142,15 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 - Devices other than this one need the group code. The group link sets it once as a cookie.
 - The app refuses requests from other web sites (Origin check) and allows no inline script (Content Security Policy).
 - Only a page on the same device can create, join or leave a room. The app checks the Host header too, so a web site cannot use DNS rebinding to reach it.
-- A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. This stops guessing, but it is not strong security: use rooms only on a network you trust.
-- Traffic between devices is not encrypted yet. Use it only on a network you trust.
+- A room code opens only the room's chat, room info, joins and weights on the host. A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. This stops guessing, but it is not strong security: use rooms only on a network you trust.
+- Traffic between devices is plain HTTP and is not encrypted yet, also the questions and answers that a member sends through the host. Use it only on a network you trust.
 
 ## Tests
 
 ```bash
 swarmofhope selftest            # 2 devices give the same answer as 1 device
-python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, two apps that pool
-python -m tests.test_desktop     # the desktop launcher: window choice, one app per device
+python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, rooms, room chat and its queue
+python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
 swarmofhope doctor              # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)

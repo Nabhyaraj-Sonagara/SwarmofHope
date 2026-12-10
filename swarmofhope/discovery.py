@@ -81,10 +81,10 @@ def hint() -> str:
     s = platform.system()
     if s == "Darwin":
         return ("On macOS, allow Local Network access: System Settings > Privacy & Security > Local Network, "
-                "turn on the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, "
+                "turn on the app you started Swarm of Hope from (Terminal or Swarm of Hope). If the firewall is on, "
                 "allow incoming connections for it too.")
     if s == "Windows":
-        return "On Windows, allow Python (or SwarmofHope) through Windows Defender Firewall on private networks."
+        return "On Windows, allow Python (or Swarm of Hope) through Windows Defender Firewall on private networks."
     return "Check that the firewall allows UDP port 47474 and TCP ports 7100 and 8470."
 
 
@@ -97,7 +97,7 @@ def doctor_main(argv: list[str] | None = None) -> int:
     ap.add_argument("--seconds", type=float, default=8.0)
     args = ap.parse_args(argv)
 
-    print("SwarmofHope network check (IPv4 broadcast, UDP port 47474)\n")
+    print("Swarm of Hope network check (IPv4 broadcast, UDP port 47474)\n")
     lan = [ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]
     print("1. This device's LAN address:", ", ".join(lan) if lan else "NONE (not on a network?)")
     print("   Broadcast targets:", ", ".join(broadcast_targets()))
@@ -141,7 +141,7 @@ def doctor_main(argv: list[str] | None = None) -> int:
         print("RESULT: this device cannot send or receive broadcasts.")
         print(hint())
     else:
-        print("RESULT: this device works, but heard no other SwarmofHope device.")
+        print("RESULT: this device works, but heard no other Swarm of Hope device.")
         print("  - Start `swarmofhope worker` (or the app) on the other device, on the same Wi-Fi.")
         print("  - Some Wi-Fi networks (school, office, hotel, phone hotspots) block devices from seeing each other.")
         print("    Then join by address: swarmofhope worker --join <app-address>:8470 --code <group-code>")

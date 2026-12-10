@@ -59,7 +59,7 @@ def download(repo: str, models_dir: str, progress=None) -> str:
     with urllib.request.urlopen(_request(f"{HF}/{repo}/resolve/main/config.json"), timeout=30) as r:
         cfg = json.load(r)
     if cfg.get("model_type") not in ("llama", "qwen2"):
-        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. SwarmofHope runs Llama and Qwen2 models.")
+        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. Swarm of Hope runs Llama and Qwen2 models.")
     if not any(n.endswith(".safetensors") for n in names):
         raise ValueError(f"{repo} has no .safetensors weights")
     mid = model_id(repo)

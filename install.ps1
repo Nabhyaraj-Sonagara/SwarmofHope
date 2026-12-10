@@ -1,4 +1,4 @@
-# SwarmofHope installer for Windows (PowerShell). Not tested on Windows yet.
+# Swarm of Hope installer for Windows (PowerShell). Not tested on Windows yet.
 #
 #   irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 #
@@ -38,14 +38,16 @@ if ($Role -ne "worker") {
   # A Start menu entry. swarmofhope-desktop.exe opens the app with no console window.
   $icon = Join-Path $Dir "icon.ico"
   Copy-Item (Join-Path $src "swarmofhope\web\icons\icon.ico") $icon -Force
-  $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "SwarmofHope.lnk"
+  $programs = [Environment]::GetFolderPath("Programs")
+  Remove-Item (Join-Path $programs "SwarmofHope.lnk") -ErrorAction SilentlyContinue  # the name before 0.3.0
+  $lnk = Join-Path $programs "Swarm of Hope.lnk"
   $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
   $sc.TargetPath = Join-Path $Dir "venv\Scripts\swarmofhope-desktop.exe"
   $sc.WorkingDirectory = $Dir
   $sc.IconLocation = $icon
   $sc.Description = "Run one language model across the devices on your network"
   $sc.Save()
-  Write-Host "SwarmofHope is installed. Open it from the Start menu, or run:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe')"
+  Write-Host "Swarm of Hope is installed. Open it from the Start menu, or run:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe')"
 } else {
-  Write-Host "SwarmofHope is installed. Start the worker with:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe') worker"
+  Write-Host "Swarm of Hope is installed. Start the worker with:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe') worker"
 }

@@ -1,7 +1,8 @@
 """Take screenshots of the web app at desktop, tablet and phone sizes, in light and dark.
 
 Used by CI (the GitHub runner has Chrome). It starts the app with a tiny test model
-and two in-process workers, asks one question, then saves PNG files.
+and two in-process workers, asks one question, then saves PNG files. It also starts a
+room member app, and checks what the member sees, also while its question waits.
 
     pip install playwright
     python tools/ui_screens.py out/      # uses the installed Chrome (channel="chrome")
@@ -44,6 +45,21 @@ def start_swarm():
     end = time.time() + 15
     while len([d for d in coord.devices.values() if d.state == "online"]) < 3 and time.time() < end:
         time.sleep(0.1)
+    return coord, f"http://127.0.0.1:{srv.server_address[1]}/"
+
+
+def start_member_app(host: Coordinator, host_url: str) -> str:
+    """An app with no model of its own that is a member of the host's room."""
+    tmp = tempfile.mkdtemp(prefix="soh-ui-member-")
+    os.makedirs(os.path.join(tmp, "models"))
+    code = host.create_room()
+    coord = Coordinator(os.path.join(tmp, "models"), code="screens3", discovery=False, device_id="ui-member",
+                        name="Kitchen Laptop", lend_network=False)
+    srv = serve(coord, "127.0.0.1", 0)
+    coord.start()
+    coord.join_room(code)
+    if not coord.check_host(host_url):
+        raise RuntimeError("the member app did not find its room host")
     return f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
@@ -110,8 +126,9 @@ def main(out: str) -> int:
     from playwright.sync_api import sync_playwright
 
     os.makedirs(out, exist_ok=True)
-    url = start_swarm()
+    host, url = start_swarm()
     empty_url = start_empty_app()
+    member_url = start_member_app(host, url)
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(channel=os.environ.get("PW_CHANNEL", "chrome"))
@@ -173,6 +190,32 @@ def main(out: str) -> int:
                 result(f"{where} error toast", page.locator(".cds--toast-notification--error").count() >= 1, "no toast", errors)
                 clarity(page, f"{where} error", False, False, errors)
                 page.keyboard.press("Escape")
+
+                # A room member: the host's model, and the text while its question waits.
+                page.goto(member_url)
+                page.wait_for_timeout(1500)
+                label = page.locator("#open-models .header__label").text_content() or ""
+                result(f"{where} member shows the room's model", label.startswith("Model: tiny"), label, errors)
+                st = page.evaluate(START_JS)
+                result(f"{where} member start list", st == {"steps": 3, "current": 3}, str(st), errors)
+                page.screenshot(path=os.path.join(out, f"{where}-8-member.png"))
+                layout(page, f"{where} member", errors)
+                clarity(page, f"{where} member", w >= 720, True, errors)
+                ticket = host.queue.join("here")  # an answer for another device runs on the host
+                host.queue.wait_turn(ticket)
+                try:
+                    box = page.locator("textarea").first
+                    box.fill("Are you there?")
+                    box.press("Enter")
+                    page.wait_for_timeout(1200)
+                    page.screenshot(path=os.path.join(out, f"{where}-9-member-waits.png"))
+                    wait = page.locator(".cds--inline-loading").first.text_content() or ""
+                    result(f"{where} member waiting text", "1 question is before yours" in wait, wait, errors)
+                finally:
+                    host.queue.leave(ticket)
+                page.wait_for_timeout(2500)
+                done = page.locator(".msg--ai .msg__body").count()
+                result(f"{where} member gets its answer", done >= 1, str(done), errors)
                 ctx.close()
         browser.close()
     print("saved screenshots to", out)

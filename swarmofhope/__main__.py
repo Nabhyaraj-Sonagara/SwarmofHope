@@ -20,7 +20,7 @@ import time
 def app_main(argv: list[str]) -> int:
     from . import __version__, desktop, sysinfo
 
-    ap = argparse.ArgumentParser(prog="swarmofhope app", description="Start the SwarmofHope app on this device and open its window.")
+    ap = argparse.ArgumentParser(prog="swarmofhope app", description="Start the Swarm of Hope app on this device and open its window.")
     ap.add_argument("--port", type=int, default=0, help="web port (default 8470)")
     ap.add_argument("--host", default="0.0.0.0", help="0.0.0.0 lets phones and tablets on this network open the app")
     ap.add_argument("--models", default=os.environ.get("SWARMOFHOPE_MODELS") or os.path.join(sysinfo.data_dir(), "models"))
@@ -40,9 +40,9 @@ def app_main(argv: list[str]) -> int:
     running = desktop.running_app(([args.port] if args.port else None))
     if running:
         if args.room or args.new_room or args.leave_room or args.port or any(x.startswith("--code") for x in argv):
-            print(f"SwarmofHope already runs at {running}. Stop it first to use these options.", file=sys.stderr)
+            print(f"Swarm of Hope already runs at {running}. Stop it first to use these options.", file=sys.stderr)
             return 1
-        print(f"SwarmofHope already runs at {running}", flush=True)
+        print(f"Swarm of Hope already runs at {running}", flush=True)
         desktop.open_window(running, mode)
         return 0
 
@@ -67,7 +67,7 @@ def app_main(argv: list[str]) -> int:
     port = srv.server_address[1]
     desktop.write_state(port)
     url = f"http://127.0.0.1:{port}/"
-    print(f"SwarmofHope {__version__} is running: {url}", flush=True)
+    print(f"Swarm of Hope {__version__} is running: {url}", flush=True)
     for ip in sysinfo.lan_addresses():
         if not ip.startswith("127."):
             print(f"  on a phone or tablet on this network: http://{ip}:{port}/?code={coord.code}")

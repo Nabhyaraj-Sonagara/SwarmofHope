@@ -1,4 +1,4 @@
-"""Desktop window for the SwarmofHope app (the Mac .app, the Start menu and app menu launchers).
+"""Desktop window for the Swarm of Hope app (the Mac .app, the Start menu and app menu launchers).
 
 `swarmofhope` (and `swarmofhope app`) starts the coordinator and the web server on this
 device, then shows the app in its own window:
@@ -26,6 +26,8 @@ import sys
 import time
 import urllib.request
 import webbrowser
+
+from . import APP_NAME
 
 DEFAULT_PORT = 8470
 APP_BROWSERS = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
@@ -73,7 +75,7 @@ def saved_port() -> int:
 
 
 def probe(port: int, timeout: float = 2.0) -> dict | None:
-    """The status of a SwarmofHope app on this device at this port, or None."""
+    """The status of a Swarm of Hope app on this device at this port, or None."""
     url = f"http://127.0.0.1:{port}/api/status"
     for _ in range(2):  # one retry: the app may be busy loading a model
         try:
@@ -88,7 +90,7 @@ def probe(port: int, timeout: float = 2.0) -> dict | None:
 
 
 def running_app(ports: list[int] | None = None, timeout: float = 2.0) -> str | None:
-    """The address of the SwarmofHope app that already runs on this device, or None."""
+    """The address of the Swarm of Hope app that already runs on this device, or None."""
     if ports is None:
         ports = [saved_port(), DEFAULT_PORT]
     seen = set()
@@ -102,8 +104,71 @@ def running_app(ports: list[int] | None = None, timeout: float = 2.0) -> str | N
 
 
 # ---------------------------------------------------------------- windows
+ICONS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web", "icons")
+WINDOWS_APP_ID = "SwarmOfHope.App"
+
+
+def window_icon() -> str:
+    """The icon file for the window, the Dock or the taskbar on this system."""
+    if sys.platform == "win32":
+        return os.path.join(ICONS, "icon.ico")
+    return os.path.join(ICONS, "app-icon-1024.png" if sys.platform == "darwin" else "app-icon-512.png")
+
+
+def _warn(what: str, e: BaseException) -> None:
+    print(f"{APP_NAME}: could not set {what} ({type(e).__name__}: {e}). The window opens anyway.", file=sys.stderr, flush=True)
+
+
+def _identity() -> list[str]:
+    """Give the process the app's own name and taskbar group. Call it before the first `import webview`:
+    on macOS that import makes the NSApplication, which reads the bundle's name.
+    Returns the steps that worked (for the tests)."""
+    done = []
+    if sys.platform == "darwin":
+        try:
+            from Foundation import NSBundle  # PyObjC comes with pywebview on macOS
+
+            bundle = NSBundle.mainBundle()
+            # pywebview reads localizedInfoDictionary() or infoDictionary(): set both.
+            for info in (bundle.localizedInfoDictionary(), bundle.infoDictionary()):
+                if info is not None:
+                    info["CFBundleName"] = APP_NAME
+                    info["CFBundleDisplayName"] = APP_NAME
+            done.append("bundle-name")
+        except Exception as e:  # a Python with no bundle (pyenv, uv) or no PyObjC
+            _warn("the app name", e)
+        try:
+            from Foundation import NSProcessInfo
+
+            NSProcessInfo.processInfo().setProcessName_(APP_NAME)
+            done.append("process-name")
+        except Exception as e:
+            _warn("the process name", e)
+    elif sys.platform == "win32":
+        try:
+            import ctypes
+
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(WINDOWS_APP_ID)
+            done.append("app-id")
+        except Exception as e:
+            _warn("the taskbar group", e)
+    return done
+
+
+def _start(webview, kw: dict) -> None:
+    """webview.start() with all options, then without icon, then with none (an older pywebview)."""
+    tries = [kw, {k: v for k, v in kw.items() if k != "icon"}, {}]
+    for i, opts in enumerate(tries):
+        try:
+            return webview.start(**opts)
+        except TypeError:
+            if i == len(tries) - 1:
+                raise
+
+
 def _webview(url: str) -> bool:
     """Show a pywebview window and wait until it closes. False if pywebview cannot run here."""
+    _identity()
     try:
         import webview  # pywebview
     except Exception:
@@ -111,17 +176,14 @@ def _webview(url: str) -> bool:
     from . import sysinfo
 
     try:
-        webview.create_window("SwarmofHope", url, width=1280, height=820, min_size=(380, 560))
-        kw = {"private_mode": False, "storage_path": os.path.join(sysinfo.data_dir(), "window")}
+        webview.create_window(APP_NAME, url, width=1280, height=820, min_size=(380, 560))
+        kw = {"private_mode": False, "storage_path": os.path.join(sysinfo.data_dir(), "window"), "icon": window_icon()}
         if sys.platform == "win32":
             kw["gui"] = "edgechromium"
-        try:
-            webview.start(**kw)
-        except TypeError:  # an older pywebview without these options
-            webview.start()
+        _start(webview, kw)
         return True
     except Exception as e:
-        print(f"SwarmofHope: the native window did not open ({e}). Trying the browser.", file=sys.stderr, flush=True)
+        print(f"{APP_NAME}: the native window did not open ({e}). Trying the browser.", file=sys.stderr, flush=True)
         return False
 
 

@@ -1,4 +1,4 @@
-/* SwarmofHope web app on IBM Carbon (carbon.css). Plain JavaScript: no build step, no CDN, works offline. */
+/* Swarm of Hope web app on IBM Carbon (carbon.css). Plain JavaScript: no build step, no CDN, works offline. */
 (function () {
   "use strict";
 
@@ -126,6 +126,14 @@
   function gb(x) { return (x || 0) < 10 ? (Math.round(x * 10) / 10) + " GB" : Math.round(x) + " GB"; }
   function layersText(d) { return d.layers ? "layers " + d.layers[0] + "–" + (d.layers[1] - 1) : ""; }
   function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
+  // A room member chats with the room host's model; every other device uses its own model.
+  function isMember() { return !!(status && status.room && status.room.role === "member"); }
+  function chatModel() {
+    if (!status) return null;
+    if (isMember()) return status.room.host_connected ? status.room.host_model : null;
+    return status.model;
+  }
+  function waitText(n) { return n === 1 ? "1 question is before yours" : n + " questions are before yours"; }
 
   // ---------------------------------------------------------------- polling
   function poll() {
@@ -199,7 +207,7 @@
     if (!r) {
       kids.push(el("p", { class: "room__text", text: here ?
         "A room lets other devices help run the model. Start a room here, then type its code on the other devices." :
-        "Open SwarmofHope on the computer itself to start or join a room." }));
+        "Open Swarm of Hope on the computer itself to start or join a room." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
         button("Start a room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
         button("Join a room", { kind: "tertiary", size: "md", icon: "login", id: "join-room", cls: "closes-side", onclick: function () { openSheet("join"); } })
@@ -209,6 +217,7 @@
       kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", "aria-label": "Room code " + r.code.split("").join(" "), text: r.code })]));
       kids.push(el("p", { class: "room__text", text: n ? plural(n, "device", "devices") + " joined: " + r.members.join(", ") + "." :
         "No device has joined yet. On the other device, click Join a room and type this code." }));
+      kids.push(el("p", { class: "room__text", text: "Members can chat with the model too. Each chat shows only on the device that asked." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
         button("Copy code", { kind: "secondary", size: "md", icon: "copy", onclick: function () { copy(r.code, this); } }),
         button("How to join", { kind: "ghost", size: "md", icon: "events", cls: "closes-side", onclick: function () { openSheet("room"); } }),
@@ -216,9 +225,11 @@
       ]));
     } else {
       kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]));
-      kids.push(el("span", { class: "cds--status " + (r.connected ? "cds--status--online" : "cds--status--warning") }, [el("span", { class: "cds--status__shape" }),
-        el("span", { text: r.connected ? "Connected to " + (r.host_name || "the host") : "Looking for the host of this room…" })]));
-      kids.push(el("p", { class: "room__text", text: "This device helps " + (r.lent_to || r.host_name || "the host") + " run its model. When you use this app yourself, this device comes first." }));
+      kids.push(el("span", { class: "cds--status " + (r.host_connected ? "cds--status--online" : "cds--status--warning") }, [el("span", { class: "cds--status__shape" }),
+        el("span", { text: r.host_connected ? "Connected to " + (r.host_name || "the host") : "Looking for the host of this room…" })]));
+      if (r.host_old) kids.push(notification("A room host on this network runs an older Swarm of Hope. Update it to chat in this room.", "warning"));
+      kids.push(el("p", { class: "room__text", text: "You can chat with this room's model. Your chats show only on this device." }));
+      if (r.connected) kids.push(el("p", { class: "room__text", text: "This device also helps " + (r.lent_to || r.host_name || "the host") + " run the model." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [button("Leave room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })]));
     }
     box.replaceChildren.apply(box, kids);
@@ -280,15 +291,19 @@
   }
 
   function renderTitle() {
-    var m = status.model;
-    $("title").textContent = m ? m.name : "SwarmofHope";
-    setLabel("open-models", m ? "Model: " + m.name : "Choose a model");
+    var m = chatModel(), member = isMember(), q = status.queue || {};
+    $("title").textContent = m ? m.name : "Swarm of Hope";
+    setLabel("open-models", m ? "Model: " + m.name : member ? "Model: chosen by the room host" : "Choose a model");
     setLabel("open-map", "Devices · " + onlineCount());
     var sub = $("subtitle");
-    sub.classList.toggle("bar__subtitle--busy", busy || status.plan_state === "loading");
-    if (busy) sub.textContent = "Writing the answer";
-    else if (status.plan_state === "loading") sub.textContent = "Getting devices ready";
+    var other = !busy && !member && q.answering && q["for"] === "other";
+    sub.classList.toggle("bar__subtitle--busy", busy || other || (!member && status.plan_state === "loading"));
+    if (busy) sub.textContent = live && live.ahead ? "Waiting for your turn" : "Writing the answer";
+    else if (other) sub.textContent = "Writing an answer for another device" + (q.waiting ? " · " + q.waiting + " waiting" : "");
+    else if (!member && status.plan_state === "loading") sub.textContent = "Getting devices ready";
+    else if (member && !m) sub.textContent = "Looking for the room host";
     else if (!m) sub.textContent = "No model yet";
+    else if (member) sub.textContent = "Room " + status.room.code + " · hosted by " + (status.room.host_name || "another device");
     else {
       var parts = [plural(onlineCount(), "device", "devices")];
       if (status.room) parts.push("room " + status.room.code);
@@ -300,7 +315,8 @@
   // ---------------------------------------------------------------- thread
   var threadKey = "";
   function renderThread() {
-    var key = JSON.stringify([chat.length, status.model && status.model.id, status.plan_state, status.plan_error, status.room && status.room.role,
+    var cm = chatModel();
+    var key = JSON.stringify([chat.length, cm && cm.id, status.room && [status.room.host_connected, status.room.host_old], status.plan_state, status.plan_error, status.room && status.room.role,
       status.devices.map(function (d) { return [d.load_progress, d.load_state]; }), busy, status.model_error, status.downloads,
       remoteOnline(), status.here]);
     if (key === threadKey && !live) return;
@@ -319,14 +335,15 @@
     });
     if (busy && live && !live.content) {
       inner.appendChild(el("div", { class: "msg msg--ai" }, [prev === "ai" ? null : aiHead(),
-        el("div", { class: "cds--inline-loading", role: "status" }, [el("span", { class: "cds--inline-loading__dots", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]), el("span", { text: "Writing the answer" })])]));
+        el("div", { class: "cds--inline-loading", role: "status" }, [el("span", { class: "cds--inline-loading__dots", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]),
+          el("span", { text: live.ahead ? waitText(live.ahead) : "Writing the answer" })])]));
     }
     t.replaceChildren(inner);
     if (nearBottom || busy) t.scrollTop = t.scrollHeight;
   }
 
   function aiHead() {
-    return el("div", { class: "msg__head" }, [el("span", { class: "msg__avatar" }, [icon("flow", 16)]), el("span", { text: "SwarmofHope" }), aiLabel()]);
+    return el("div", { class: "msg__head" }, [el("span", { class: "msg__avatar msg__avatar--mark" }, [el("img", { src: "/static/icons/mark.svg", alt: "", width: 24, height: 24 })]), el("span", { text: "Swarm of Hope" }), aiLabel()]);
   }
 
   function message(msg, from, first) {
@@ -356,9 +373,10 @@
   }
 
   function emptyState() {
+    if (isMember()) return memberStart();
     var m = status.model, here = status.here !== false;
     var box = el("div", { class: "empty" });
-    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "SwarmofHope" }));
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "Swarm of Hope" }));
     box.appendChild(el("h1", { class: "empty__title", text: "Get started" }));
     var downloads = status.downloads || {};
     var running = Object.keys(downloads).filter(function (k) { return downloads[k].state === "downloading"; });
@@ -381,7 +399,7 @@
     var two = others ? [el("p", { text: plural(others, "other device helps", "other devices help") + " run the model." })] :
       [el("p", { text: "Other computers, phones and tablets on your Wi-Fi can help run bigger models." }),
         here ? button("Add a device", { kind: "tertiary", size: "md", icon: "add", id: "start-devices", onclick: function () { openSheet("devices"); } }) :
-          el("p", { text: "Open SwarmofHope on the computer itself to add devices." })];
+          el("p", { text: "Open Swarm of Hope on the computer itself to add devices." })];
 
     var three = [];
     if (!m) three.push(el("p", { text: "Type a question in the box at the bottom, then press Enter." }));
@@ -409,9 +427,30 @@
     return box;
   }
 
+  // A room member: the room host chooses the model and runs every answer.
+  function memberStart() {
+    var r = status.room, m = chatModel();
+    var box = el("div", { class: "empty" });
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "Room " + r.code }));
+    box.appendChild(el("h1", { class: "empty__title", text: "Get started" }));
+    var one = [el("p", { text: m ? "The room host chose " + m.name + "." :
+      r.host_connected ? "Waiting for the room host to choose a model." : "Looking for the room host…" })];
+    if (r.host_old) one.push(notification("A room host on this network runs an older Swarm of Hope. Update it to chat in this room.", "warning"));
+    var two = [el("p", { text: "The devices in room " + r.code + " share the work on each answer. Your chats show only on this device." })];
+    var three = m ? [el("p", { text: "Type in the box at the bottom, or try one of these:" }),
+      el("div", { class: "examples" }, EXAMPLES.map(function (q) { return button(q, { kind: "tertiary", size: "md", cls: "example", onclick: function () { send(q); } }); }))] :
+      [el("p", { text: "Type a question in the box at the bottom, then press Enter." })];
+    box.appendChild(el("ol", { class: "cds--progress start", "aria-label": "Get started" }, [
+      step(1, "Get a model", m ? "complete" : "current", one),
+      step(2, "Join a room", "complete", two),
+      step(3, "Ask a question", m ? "current" : "incomplete", three)
+    ]));
+    return box;
+  }
+
   // ---------------------------------------------------------------- chat
   function send(text) {
-    if (busy || !text.trim() || !status || !status.model) return;
+    if (busy || !text.trim() || !chatModel()) return;
     chat.push({ role: "user", content: text, arriving: true });
     live = { role: "assistant", content: "", arriving: true };
     chat.push(live);
@@ -455,6 +494,9 @@
     if (e.type === "token") {
       live.content += e.text;
       renderThreadLive();
+    } else if (e.type === "queued") {
+      live.ahead = e.ahead;
+      threadKey = ""; renderThread(); renderTitle();
     } else if (e.type === "plan") {
       threadKey = "";
     } else if (e.type === "heal") {
@@ -494,10 +536,12 @@
       b.setAttribute("aria-label", busy ? "Stop" : "Send");
       b.title = busy ? "Stop" : "Send";
     }
-    b.disabled = !busy && (!$("field").value.trim() || !(status && status.model));
-    var f = $("field"), ready = !!(status && status.model);
+    var ready = !!chatModel();
+    b.disabled = !busy && (!$("field").value.trim() || !ready);
+    var f = $("field");
     f.disabled = !ready;
-    var ph = !status ? "Connecting…" : !ready ? "Choose a model first" : busy ? "Writing the answer…" : "Ask anything";
+    var ph = !status ? "Connecting…" : !ready ? (isMember() ? "Looking for the room host…" : "Choose a model first") :
+      busy ? (live && live.ahead ? "Waiting for your turn…" : "Writing the answer…") : "Ask anything";
     if (f.placeholder !== ph) f.placeholder = ph;
   }
 
@@ -533,7 +577,7 @@
     var r = fn();
     if (!r) { closeSheet(); return; }
     sheet.fixed = !!r.fixed;
-    $("sheet-label").textContent = r.label || "SwarmofHope";
+    $("sheet-label").textContent = r.label || "Swarm of Hope";
     $("sheet-title").textContent = r.title;
     body.replaceChildren.apply(body, r.kids);
   }
@@ -609,7 +653,7 @@
     var kids = [
       el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]),
       group([el("h3", { text: "Another device with the app" }),
-        el("p", { text: "Open SwarmofHope on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
+        el("p", { text: "Open Swarm of Hope on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
       group([el("h3", { text: "A computer with only the worker" }),
         el("p", { text: "Run this command on the computer. It finds this room on the network." }), snippet(j.room_worker || "")]),
       group([el("h3", { text: "Joined" }),
@@ -623,7 +667,7 @@
     var r = status.room, here = status.here !== false;
     var rows = [el("h3", { text: "Connect another device" })];
     if (r && r.role === "host") {
-      rows.push(el("p", { text: "On the other device, open SwarmofHope, click Join a room and type this code:" }));
+      rows.push(el("p", { text: "On the other device, open Swarm of Hope, click Join a room and type this code:" }));
       rows.push(el("p", { class: "room__code", text: r.code }));
       rows.push(el("p", { text: "On a computer with only the worker, run:" }));
       rows.push(snippet(status.join.room_worker || ""));
@@ -635,7 +679,7 @@
         button("Start a room", { kind: "primary", size: "md", icon: "add", onclick: function () { createRoom(); } }),
         button("Join a room", { kind: "tertiary", size: "md", icon: "login", onclick: function () { openSheet("join"); } })]));
     } else {
-      rows.push(notification("Open SwarmofHope on the computer itself to start a room.", "info"));
+      rows.push(notification("Open Swarm of Hope on the computer itself to start a room.", "info"));
     }
     var input = el("input", { class: "cds--text-input mono", id: "add-address", placeholder: "192.168.1.23:7100", autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url" });
     var err = el("p", { class: "cds--form-requirement", hidden: true });
@@ -651,15 +695,19 @@
   }
 
   function modelsSheet() {
-    var kids = [];
-    var cur = status.model && status.model.id;
+    var kids = [], member = isMember();
+    var cur = member ? null : status.model && status.model.id;
+    if (member) {
+      var hm = chatModel();
+      kids.push(notification((hm ? "This room uses " + hm.name + ". " : "") + "The room host chooses the model.", "info"));
+    }
     if (status.models.length) {
       var list = el("div", { class: "list" });
       status.models.forEach(function (m) {
         list.appendChild(el("div", { class: "item", "aria-current": m.id === cur ? "true" : null }, [
           el("div", { class: "item__text" }, [el("span", { class: "item__title", text: m.name }), el("span", { class: "item__sub", text: (m.layers || "?") + " layers · " + m.family + (m.supported ? "" : " · not supported") })]),
           m.id === cur ? tag("In use", "blue") :
-            button("Use", { kind: "tertiary", size: "sm", disabled: !m.supported || busy, onclick: function () { api("/api/models/select", { id: m.id }).then(poll1).catch(alertErr); } })
+            button("Use", { kind: "tertiary", size: "sm", disabled: member || !m.supported || busy, onclick: function () { api("/api/models/select", { id: m.id }).then(poll1).catch(alertErr); } })
         ]));
       });
       kids.push(group([el("h3", { text: "On this device" }), list]));
@@ -726,7 +774,7 @@
         return el("div", { class: "item" }, [el("div", { class: "item__text" }, [el("span", { class: "item__sub", text: t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }), el("span", { class: "item__title", text: e.text })])]);
       }))]));
     }
-    return { label: "SwarmofHope", title: "Devices", kids: kids };
+    return { label: "Swarm of Hope", title: "Devices", kids: kids };
   }
 
   function alertErr(e) { toast(e.message, "error"); }

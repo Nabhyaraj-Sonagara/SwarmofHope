@@ -9,6 +9,8 @@ Checks:
   6. a stale epoch is refused
   7. other devices need the group code; this device does not
   8. UDP discovery finds a worker by itself (skipped if this network has no broadcast)
+  9-11. rooms: joins, the room's model for members, rate limits
+  12. every room member chats with the host's model; one queue in the order of arrival
 
 Needs numpy and tokenizers only.   Run:  python -m tests.test_app
 """
@@ -21,7 +23,9 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import urllib.error
 import urllib.request
 
@@ -104,6 +108,183 @@ def reference(folder: str, coord: Coordinator, messages: list[dict], n: int) -> 
         out.append(tok)
         feed = np.array([tok])
     return m.tokenizer.decode(out)
+
+
+class FakeHost(BaseHTTPRequestHandler):
+    """Says that it hosts a room, but it does not know the room code."""
+    codes: list[str] = []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        if self.headers.get("X-Swarm-Code"):
+            FakeHost.codes.append(self.headers["X-Swarm-Code"])
+        body = json.dumps({"id": "fake", "version": "0.3.0", "proof": "00" * 32}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    do_POST = do_GET
+
+
+def chat_events(base: str, body: dict, headers: dict | None = None) -> list[dict]:
+    with post(base, "/api/chat", body, headers) as r:
+        return [json.loads(l[6:]) for l in r.read().splitlines() if l.startswith(b"data: ")]
+
+
+def section_12(models: str) -> None:
+    print("\n12. every room member chats with the room's model, in one queue")
+    lan = [ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]
+    if not lan:
+        print("  SKIP  no network address on this computer")
+        return
+    ch = Coordinator(models, code="host-1212", device_id="app-h", name="Host", discovery=False, lend_network=False)
+    cm = Coordinator(models, code="memb-3434", device_id="app-m", name="Member", discovery=False, lend_network=False)
+    sh, sm = serve(ch, "0.0.0.0", 0), serve(cm, "0.0.0.0", 0)
+    fake = ThreadingHTTPServer(("0.0.0.0", 0), FakeHost)
+    threading.Thread(target=fake.serve_forever, daemon=True).start()
+    hbase, mbase = f"http://127.0.0.1:{sh.server_address[1]}", f"http://127.0.0.1:{sm.server_address[1]}"
+    hlan = f"http://{lan[0]}:{sh.server_address[1]}"
+    held: list = []
+    try:
+        ch.start(); cm.start()
+        code = ch.create_room()
+        cm.join_room(code)
+        try:
+            post(mbase, "/api/chat", {"messages": [{"role": "user", "content": "hi"}]})
+            check("before it finds its host, the member says that it looks for it", False)
+        except urllib.error.HTTPError as e:
+            check("before it finds its host, the member says that it looks for it",
+                  e.code == 503 and "Looking for the room host" in json.loads(e.read())["error"])
+
+        # 7. a fake host gets no code
+        ok = cm.check_host(f"http://{lan[0]}:{fake.server_address[1]}")
+        check("a device that cannot prove the room code is not the host, and gets no code",
+              not ok and not FakeHost.codes and not cm.room.get("host_url"), FakeHost.codes)
+        try:
+            urllib.request.urlopen(f"{mbase.replace('127.0.0.1', lan[0])}/api/room/hello?nonce=ab", timeout=5)
+            check("a member does not answer as a host", False)
+        except urllib.error.HTTPError as e:
+            check("a member does not answer as a host", e.code == 404)
+        check("the member checks the real host", cm.check_host(hlan) and cm.room.get("host_url") == hlan)
+        info = cm.room_info()
+        check("the member knows the room's model", info["host_connected"] and info["host_model"]
+              and info["host_model"]["id"] == ch.model.id and info["host_name"] == "Host", info)
+
+        # 1. the member's chat runs on the host's model
+        body = {"messages": [{"role": "user", "content": "zebra-secret-41"}], "max_tokens": 6, "temperature": 0}
+        ev_h, ev_m = chat_events(hbase, body), chat_events(mbase, body)
+        done_h = [e for e in ev_h if e["type"] == "done"]
+        done_m = [e for e in ev_m if e["type"] == "done"]
+        check("the member's answer comes from the host's model, and is the host's own answer",
+              done_h and done_m and done_m[0]["text"] == done_h[0]["text"]
+              and done_m[0]["devices"] == done_h[0]["devices"] == ["Host"], (done_h[-1:], done_m[-1:] or ev_m[-1:]))
+
+        # 4. who may ask the host
+        for name, hdrs, want in (("a wrong code", {"X-Swarm-Code": "WRONG1"}, 401),
+                                 ("the room code", {"X-Swarm-Code": code}, 200)):
+            try:
+                with post(hlan, "/api/chat", body, hdrs) as r:
+                    r.read()
+                    got = r.status
+            except urllib.error.HTTPError as e:
+                got = e.code
+            check(f"a chat from another device with {name} gets {want}", got == want, got)
+        for path, hdrs, want in (("/api/room/info", {"X-Swarm-Code": "host-1212"}, 401),
+                                 ("/api/room/info", {"X-Swarm-Code": code}, 200),
+                                 ("/api/status", {"X-Swarm-Code": code}, 401)):
+            try:
+                got = urllib.request.urlopen(urllib.request.Request(hlan + path, headers=hdrs), timeout=5).status
+            except urllib.error.HTTPError as e:
+                got = e.code
+            check(f"{path} with the {'room' if hdrs['X-Swarm-Code'] == code else 'group'} code gets {want}",
+                  got == want, got)
+        try:
+            post(hlan, "/v1/chat/completions", body, {"X-Swarm-Code": code})
+            check("the room code does not open the OpenAI endpoint", False)
+        except urllib.error.HTTPError as e:
+            check("the room code does not open the OpenAI endpoint", e.code == 401)
+
+        # 2. one queue, in the order the questions arrive
+        t = ch.queue.join("here")
+        held.append(t)
+        ch.queue.wait_turn(t)
+        results: dict[int, dict] = {}
+
+        def ask(i: int) -> None:
+            evs = chat_events(mbase, {"messages": [{"role": "user", "content": f"zebra-secret-{i}"}],
+                                      "max_tokens": 4, "temperature": 0})
+            q = [e["ahead"] for e in evs if e["type"] == "queued"]
+            results[i] = {"first": q[0] if q else None, "end": time.monotonic(),
+                          "done": any(e["type"] == "done" for e in evs)}
+
+        threads = []
+        for i in range(3):
+            th = threading.Thread(target=ask, args=(i,))
+            th.start()
+            threads.append(th)
+            time.sleep(0.2)
+        t_end = time.time() + 10
+        while time.time() < t_end and ch.queue.info()["waiting"] < 3:
+            time.sleep(0.1)
+        st = ch.status()
+        check("the host's status shows the queue", st["busy"] and st["queue"]["waiting"] == 3, st["queue"])
+        mid = json.dumps(st) + json.dumps(cm.status())
+        ch.queue.leave(t)
+        held.remove(t)
+        for th in threads:
+            th.join(60)
+        firsts = [results.get(i, {}).get("first") for i in range(3)]
+        ends = [results.get(i, {}).get("end", 0) for i in range(3)]
+        check("each question sees how many questions are before it", firsts == [1, 2, 3], firsts)
+        check("the answers finish in the order sent",
+              all(results.get(i, {}).get("done") for i in range(3)) and ends == sorted(ends), results)
+
+        # 3. no question text on the host or the member
+        after = json.dumps(ch.status()) + json.dumps(cm.status())
+        check("the host and the member keep no question text", "zebra-secret" not in mid + after)
+
+        # 5. an asker that goes away leaves the queue
+        t = ch.queue.join("here")
+        held.append(t)
+        ch.queue.wait_turn(t)
+        raw = json.dumps({"messages": [{"role": "user", "content": "bye"}], "max_tokens": 4}).encode()
+        s = socket.create_connection(("127.0.0.1", sh.server_address[1]), timeout=10)
+        s.sendall(b"POST /api/chat HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                  + f"Content-Length: {len(raw)}\r\n\r\n".encode() + raw)
+        got = b""
+        while b"queued" not in got:
+            part = s.recv(4096)
+            if not part:
+                break
+            got += part
+        waiting = ch.queue.info()["waiting"]
+        s.close()
+        t_end = time.time() + 5
+        while time.time() < t_end and ch.queue.info()["waiting"]:
+            time.sleep(0.1)
+        check("a question whose asker goes away leaves the queue in 5 s",
+              waiting == 1 and ch.queue.info()["waiting"] == 0, ch.queue.info())
+        ch.queue.leave(t)
+        held.remove(t)
+
+        # 6. a full queue
+        held.extend(ch.queue.join("here") for _ in range(20))
+        try:
+            post(hbase, "/api/chat", body)
+            check("a full queue answers 429 before any event", False)
+        except urllib.error.HTTPError as e:
+            check("a full queue answers 429 before any event",
+                  e.code == 429 and "queue is full" in json.loads(e.read())["error"])
+    finally:
+        for t in held:
+            ch.queue.leave(t)
+        for x in (sh, sm, fake):
+            x.shutdown()
+        ch.stop(); cm.stop()
 
 
 def main() -> int:
@@ -267,10 +448,13 @@ def main() -> int:
         ca.start(); cb.start()
         body = {"messages": [{"role": "user", "content": "room"}], "max_tokens": 6, "temperature": 0}
 
-        def answer_devices(base: str):
+        def answer_devices(base: str, with_text: bool = False):
             events = [json.loads(l[6:]) for l in post(base, "/api/chat", body).read().splitlines() if l.startswith(b"data: ")]
             done = [e for e in events if e.get("type") == "done"]
-            return (done[0].get("devices") if done else None), events[-1:]
+            devs = done[0].get("devices") if done else None
+            if with_text:
+                return devs, (done[0]["text"] if done else None), events[-1:]
+            return devs, events[-1:]
 
         devs, last = answer_devices(base_a)
         check("with no room, the app runs the model on this device only", devs == ["App A"], devs or last)
@@ -316,10 +500,15 @@ def main() -> int:
             check("the member shows the host and that it is lent", info["host_name"] == "App A" and info["lent_to"] == "App A",
                   info)
             check("the member uses only its own device", [d.id for d in cb.candidates()] == ["app-b"])
-            devs, last = answer_devices(base_b)
-            check("the member can still use its own device, and it comes first", devs == ["App B"], devs or last)
-            devs, last = answer_devices(base_a)
-            check("the host goes on without the member while it is in use", devs == ["App A"], devs or last)
+            devs_a, text_a, _ = answer_devices(base_a, with_text=True)
+            devs, text, last = answer_devices(base_b, with_text=True)
+            check("the member's chat runs on the room's model", devs == devs_a and text == text_a,
+                  f"{devs} {text!r} / {devs_a} {text_a!r} {last}")
+            try:
+                post(base_b, "/api/models/select", {"id": "tiny-test"})
+                check("the member cannot pick a model", False)
+            except urllib.error.HTTPError as e:
+                check("the member cannot pick a model", e.code == 400)
             post(base_b, "/api/room/leave", {})
             check("the member can leave the room", cb.room is None and cb.room_info() is None)
             ca.local_host.last_use = 0
@@ -343,6 +532,8 @@ def main() -> int:
         ca2.leave_room()
         check("leaving the room is saved too", not os.path.exists(os.path.join(state_a, "room.json")))
         ca2.stop()
+
+        section_12(models)
 
         print("\n11. wrong codes are rate-limited")
         th = rooms.Throttle(limit=10, window=60, block=120)

@@ -2,7 +2,8 @@
 
     GET  /                         the web app
     GET  /api/status               devices, model, plan, recent events
-    POST /api/chat                 {"messages": [...]} -> server-sent events: token, heal, done, error
+    POST /api/chat                 {"messages": [...]} -> server-sent events: queued, token, heal, done, error
+                                   (a room member sends it on to its room host)
     POST /api/devices              {"address": "host:port"} add a worker by address
     POST /api/devices/<id>         {"enabled": bool} lend or stop lending a device; {"remove": true}
     POST /api/plan                 split the model again now
@@ -13,6 +14,8 @@
     POST /api/room/create          make a room on this device -> {"code": "K7Q2PM"}   (this device only)
     POST /api/room/join            {"code": "K7Q2PM"} join a room                     (this device only)
     POST /api/room/leave           leave the room, run models alone again             (this device only)
+    GET  /api/room/hello?nonce=N   a room host proves that it knows the room code     (no code needed)
+    GET  /api/room/info            the room's model, for room members                  (room code)
     GET  /join?code=K7Q2PM         a page that asks, then joins that room             (this device only)
     GET  /weights/<model>/<file>   byte ranges of weight files, for workers
     POST /v1/chat/completions      OpenAI-compatible (stream or not)
@@ -20,15 +23,19 @@
 
 Requests from this device are always allowed. Requests from other devices need the
 group code (the link the app shows has it), so only people you give the link to can use it.
-Room members may also join and fetch weights with the room code. Wrong codes are rate-limited.
+Room members may also join, fetch weights, read the room's model and chat with the room code.
+Wrong codes are rate-limited. Every question waits in one queue and runs in the order it arrived.
 """
 from __future__ import annotations
 
 import hmac
 import html
+import http.client
 import json
 import mimetypes
 import os
+import select
+import socket
 import sys
 import threading
 import time
@@ -37,10 +44,13 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, hub, rooms, sysinfo
-from .coordinator import Coordinator, render_chat
+from .coordinator import Coordinator, QueueFull, render_chat
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 DEFAULT_HTTP_PORT = 8470
+MAX_PROMPT = 8192  # prompt tokens, for every asker
+MAX_NEW = 4096  # new tokens, for every asker
+PROXY_TIMEOUT = 20.0  # a member waits this long for a byte from its room host
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -81,21 +91,26 @@ class Handler(BaseHTTPRequestHandler):
         c = SimpleCookie(self.headers.get("Cookie", ""))
         return c["soh_code"].value if "soh_code" in c else ""
 
-    def _allowed(self, room_too: bool = False) -> bool:
-        """The request may go on. room_too: the room code also counts (joins and weights)."""
+    def _allowed(self, room_too: bool = False) -> str | None:
+        """Who asks: "local" (this device), "group" (the group code), "room" (the room code), or None.
+
+        room_too: the room code also counts (joins, weights, room info and chat on a room host).
+        """
         if self._local():
-            return True
+            return "local"
         ip, c = self.client_address[0], self.coord
         if c.throttle.blocked(ip):
             self._blocked = True
-            return False
+            return None
         given = self._given_code()
-        ok = hmac.compare_digest(given, c.code)
-        if not ok and room_too and c.role == "host":
-            ok = hmac.compare_digest(given, c.room["code"])
-        if not ok and given:
+        if hmac.compare_digest(given, c.code):
+            return "group"
+        room = c.room
+        if room_too and room and room["role"] == "host" and hmac.compare_digest(given, room["code"]):
+            return "room"
+        if given:
             c.throttle.fail(ip)
-        return ok
+        return None
 
     def _refuse(self, msg: str = "wrong group code") -> None:
         if getattr(self, "_blocked", False):
@@ -145,6 +160,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._weights(path)
         if path in ("/join", "/pair"):
             return self._room_page(url.query)
+        if path == "/api/room/hello":  # no code: the host proves that it knows the room code
+            answer = self.coord.hello(urllib.parse.parse_qs(url.query).get("nonce", [""])[0])
+            if answer is None:
+                return self._error(404, "This device does not host a room.")
+            return self._send(200, json.dumps(answer).encode(), "application/json", {"Cache-Control": "no-store"})
+        if path == "/api/room/info":
+            kind = self._allowed(room_too=True)
+            if kind not in ("local", "room"):
+                return self._refuse()
+            if self.coord.role != "host":
+                return self._error(404, "This device does not host a room.")
+            return self._json(self.coord.host_room_info())
         if not self._allowed():
             if path in ("/", "/index.html"):
                 return self._send(401, _locked_page(), "text/html; charset=utf-8")
@@ -180,11 +207,11 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._error(400, str(e))
         page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Join Room · SwarmofHope</title>" + _HEAD +
+                "<title>Join Room · Swarm of Hope</title>" + _HEAD +
                 "<body class='cds--root locked'><main class=locked__card>"
                 f"<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Join Room {code}?</h1>"
-                "<p>This device will lend its memory to the host of this room. When you use this app yourself, "
-                "this device comes first.</p>"
+                "<p>This device will join the room. It lends its memory to the room, and you can chat with "
+                "the room's model. The devices in a room share the work on each answer.</p>"
                 f"<form method=post action=/join><input type=hidden name=code value='{code}'>"
                 "<button class='cds--btn cds--btn--primary' type=submit>Join Room</button></form></main>" + _THEME + "</body>")
         self._send(200, page.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
@@ -295,7 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/join", "/pair") or path.startswith("/api/room/"):
             return self._room_post(path)
-        if not self._allowed(room_too=path == "/api/join"):
+        kind = self._allowed(room_too=path in ("/api/join", "/api/chat"))
+        if not kind:
             return self._refuse()
         if not self._same_origin():
             return self._error(403, "cross-site request refused")
@@ -306,9 +334,9 @@ class Handler(BaseHTTPRequestHandler):
         c = self.coord
         try:
             if path == "/api/chat":
-                return self._chat(body, openai=False)
+                return self._chat(body, openai=False, kind=kind)
             if path == "/v1/chat/completions":
-                return self._chat(body, openai=True)
+                return self._chat(body, openai=True, kind=kind)
             if path == "/api/join":
                 port = int(body.get("port", 0))
                 if not 0 < port < 65536:
@@ -339,6 +367,8 @@ class Handler(BaseHTTPRequestHandler):
                     c._invalidate("the split mode changed")
                 return self._json({"ok": True})
             if path == "/api/models/select":
+                if c.role == "member":
+                    return self._error(400, "The room host chooses the model.")
                 c.select_model(str(body["id"]))
                 return self._json({"ok": True})
             if path == "/api/models/download":
@@ -352,8 +382,10 @@ class Handler(BaseHTTPRequestHandler):
         except (ValueError, KeyError, RuntimeError) as e:
             return self._error(400, str(e))
 
-    def _chat(self, body: dict, openai: bool) -> None:
+    def _chat(self, body: dict, openai: bool, kind: str = "local") -> None:
         c = self.coord
+        if not openai and c.role == "member":
+            return self._proxy_chat(body)  # the room host runs the room's model
         m = c.model
         if m is None or m.tokenizer is None:
             return self._error(400, "No model with a tokenizer yet. Add a model first.")
@@ -363,11 +395,26 @@ class Handler(BaseHTTPRequestHandler):
         msgs = [{"role": str(x.get("role", "user")), "content": _text(x.get("content", ""))} for x in msgs]
         prompt = render_chat(m.chat_format, msgs)
         ids = m.tokenizer.encode(prompt, add_special_tokens=False).ids
-        max_new = max(1, min(int(body.get("max_tokens") or body.get("max_new") or 512), 4096))
-        temperature = float(body.get("temperature", 0.7))
+        if len(ids) > MAX_PROMPT:
+            return self._error(400, "This chat is too long for the model. Start a new chat.")
+        max_new = max(1, min(int(body.get("max_tokens") or body.get("max_new") or 512), MAX_NEW))
         stream = bool(body.get("stream", True)) if not openai else bool(body.get("stream", False))
         cancel = threading.Event()
         created, rid = int(time.time()), "chatcmpl-" + os.urandom(8).hex()
+        try:  # take a place in the queue before the headers, so a full queue gets a plain 429
+            ticket = c.queue.join("here" if kind == "local" else "other")
+        except QueueFull as e:
+            return self._error(429, str(e))
+        try:
+            self._chat_turn(body, openai, m, ids, max_new, stream, cancel, ticket, created, rid)
+        finally:
+            cancel.set()  # stops the watch thread
+            c.queue.leave(ticket)
+
+    def _chat_turn(self, body, openai, m, ids, max_new, stream, cancel, ticket, created, rid) -> None:
+        c = self.coord
+        temperature = float(body.get("temperature", 0.7))
+        done = threading.Event()
 
         if stream:
             self.send_response(200)
@@ -381,17 +428,32 @@ class Handler(BaseHTTPRequestHandler):
         lock = threading.Lock()
         toks: list[int] = []
         shown = [""]
+        last_write = [time.monotonic()]
+
+        def raw(text: str) -> None:
+            with lock:
+                try:
+                    self.wfile.write(text.encode())
+                    self.wfile.flush()
+                    last_write[0] = time.monotonic()
+                except OSError:
+                    cancel.set()  # the reader went away: stop the answer
 
         def write(obj) -> None:
             if not stream:
                 return
-            data = obj if isinstance(obj, str) else json.dumps(obj)
-            with lock:
-                try:
-                    self.wfile.write(f"data: {data}\n\n".encode())
-                    self.wfile.flush()
-                except OSError:
-                    cancel.set()  # the reader went away: stop the answer
+            raw(f"data: {obj if isinstance(obj, str) else json.dumps(obj)}\n\n")
+
+        def watch() -> None:
+            """While the question waits and runs: see if the asker went away; keep the stream open."""
+            while not done.wait(0.5) and not cancel.is_set():
+                if _gone(self.connection):
+                    cancel.set()
+                    return
+                if stream and time.monotonic() - last_write[0] >= 2.0:
+                    raw(": waiting\n\n")  # an SSE comment: pages and OpenAI clients skip it
+
+        threading.Thread(target=watch, daemon=True).start()
 
         def piece(tok: int) -> str:
             toks.append(tok)
@@ -415,12 +477,14 @@ class Handler(BaseHTTPRequestHandler):
 
         try:
             out, stats = c.generate(ids, max_new=max_new, temperature=temperature, on_event=on_event, cancel=cancel,
-                                    seed=body.get("seed"))
+                                    seed=body.get("seed"), ticket=ticket)
         except Exception as e:
+            done.set()
             if stream:
                 write({"type": "error", "error": str(e)} if not openai else {"error": {"message": str(e)}})
                 return
             return self._error(503, str(e))
+        done.set()
         text = m.tokenizer.decode(out)
         finish = "length" if len(out) >= max_new else "stop"
         usage = {"prompt_tokens": len(ids), "completion_tokens": len(out), "total_tokens": len(ids) + len(out)}
@@ -439,6 +503,83 @@ class Handler(BaseHTTPRequestHandler):
             write({"type": "done", "text": text, "finish": finish, "usage": usage, "tokens_per_s": tps,
                    "prefill_s": round(stats["prefill_s"], 2), "heals": stats["heals"],
                    "devices": [d.name for d in c.chain]})
+
+
+    def _proxy_chat(self, body: dict) -> None:
+        """A room member: send the question to the room host, and copy its answer to the page.
+
+        Only Content-Type, Content-Length and the room code go to the host: never cookies or
+        Authorization. The member keeps no text.
+        """
+        c = self.coord
+        room = c.room
+        url = room.get("host_url") if room else None
+        if not url:
+            return self._error(503, "Looking for the room host. Try again in a moment.")
+        u = urllib.parse.urlsplit(url)
+        data = json.dumps(body).encode()
+        conn = http.client.HTTPConnection(u.hostname, u.port or DEFAULT_HTTP_PORT, timeout=PROXY_TIMEOUT)
+        try:
+            try:
+                conn.request("POST", "/api/chat", body=data,
+                             headers={"Content-Type": "application/json", "Content-Length": str(len(data)),
+                                      "X-Swarm-Code": room["code"]})
+                resp = conn.getresponse()
+            except (OSError, http.client.HTTPException):
+                return self._error(503, "The room host does not answer. Try again later.")
+            ctype = resp.getheader("Content-Type", "application/json")
+            if resp.status != 200 or not ctype.startswith("text/event-stream"):
+                try:
+                    payload = resp.read(1 << 20)
+                except (OSError, http.client.HTTPException):
+                    return self._error(503, "The room host does not answer. Try again later.")
+                if resp.status == 401:
+                    c._drop_host()  # the room code changed: look for the host again
+                return self._send(resp.status, payload, ctype if resp.status != 200 else "application/json")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            ended, tail = False, b""
+            while True:
+                try:
+                    chunk = resp.read1(65536)
+                except (OSError, http.client.HTTPException):
+                    break  # no byte for PROXY_TIMEOUT seconds, or the connection broke
+                if not chunk:
+                    break
+                seen = tail + chunk
+                if any(k in seen for k in (b'"type": "done"', b'"type": "error"', b'"type": "stopped"')):
+                    ended = True
+                tail = seen[-32:]
+                try:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                except OSError:
+                    return  # the page went away: closing conn tells the host
+            if not ended:
+                msg = json.dumps({"type": "error", "error": "The room host stopped answering. Try again later."})
+                try:
+                    self.wfile.write(f"data: {msg}\n\n".encode())
+                    self.wfile.flush()
+                except OSError:
+                    pass
+        finally:
+            conn.close()
+
+
+def _gone(sock) -> bool:
+    """Did the other end close this connection? (It sends nothing more after its request.)"""
+    try:
+        readable, _, _ = select.select([sock], [], [], 0)
+        if not readable:
+            return False
+        return sock.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def _text(content) -> str:
@@ -478,9 +619,9 @@ _THEME = "<script src=/static/theme.js></script>"
 
 def _locked_page() -> bytes:
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>SwarmofHope</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
-            "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>SwarmofHope</h1>"
-            "<p>This app is private. On the computer that runs SwarmofHope, open the side panel, "
+            "<title>Swarm of Hope</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
+            "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Swarm of Hope</h1>"
+            "<p>This app is private. On the computer that runs Swarm of Hope, open the side panel, "
             "find Use on a phone, and open that link on this device.</p></main>" + _THEME + "</body>").encode()
 
 

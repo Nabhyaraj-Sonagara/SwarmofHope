@@ -11,6 +11,10 @@ One device in a group runs the coordinator (the app). It:
     so the answer continues and nothing is lost.
 
 The coordinator also holds layers itself (it is a device too).
+
+In a room, the host runs every question of the room, one at a time, in the order that
+they arrive (Queue). A member sends its questions to the host that proved it knows the
+room code (check_host).
 """
 from __future__ import annotations
 
@@ -25,7 +29,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import discovery, protocol, rooms, sysinfo
+from . import __version__, discovery, protocol, rooms, sysinfo
 from .model import Config
 from .plan import layer_bytes_from_store
 from .weights import WeightStore
@@ -35,6 +39,80 @@ HEARTBEAT_S = 1.0
 GRACE_S = 10.0  # Wi-Fi power saving can drop a device for a few seconds; wait this long before "offline"
 FORGET_S = 300.0
 MEM_SHARE = 0.8  # use at most this share of a device's free memory
+QUEUE_MAX = 20  # questions that can wait for the model at one time
+HOST_INFO_S = 5.0  # a member asks its host for the room's model this often
+HOST_FRESH_S = 15.0  # the host is "connected" when it answered in this time
+
+
+class QueueFull(Exception):
+    pass
+
+
+class Ticket:
+    __slots__ = ("n", "who")
+
+    def __init__(self, n: int, who: str):
+        self.n, self.who = n, who
+
+
+class Queue:
+    """One first-in, first-out line for every question to this device's model.
+
+    join() gives each question the next number when it arrives here. The question at the
+    front runs; the others wait. leave() lets the next one run. No clock of another device
+    is used, so the order is the order of arrival.
+    """
+
+    def __init__(self, limit: int = QUEUE_MAX):
+        self.limit = limit
+        self.cond = threading.Condition()
+        self.next = 0
+        self.tickets: list[Ticket] = []
+        self.running: Ticket | None = None
+
+    def join(self, who: str = "here", force: bool = False) -> Ticket:
+        with self.cond:
+            if not force and len(self.tickets) >= self.limit:
+                raise QueueFull("The queue is full. Try again when an answer is done.")
+            t = Ticket(self.next, who)
+            self.next += 1
+            self.tickets.append(t)
+            return t
+
+    def wait_turn(self, t: Ticket, on_wait=None, gone=None) -> bool:
+        """Wait until t is at the front. False when the asker went away (t has left then)."""
+        last = None
+        while True:
+            with self.cond:
+                if t not in self.tickets:
+                    return False
+                ahead = self.tickets.index(t)
+                if ahead == 0 and self.running is None:
+                    self.running = t
+                    return True
+            if gone is not None and gone():
+                self.leave(t)
+                return False
+            if ahead != last and on_wait is not None:
+                last = ahead
+                on_wait(ahead)  # outside the lock: it can write to a slow socket
+            with self.cond:
+                if t in self.tickets and self.tickets.index(t) == ahead:
+                    self.cond.wait(0.5)
+
+    def leave(self, t: Ticket) -> None:
+        with self.cond:
+            if t in self.tickets:
+                self.tickets.remove(t)
+            if self.running is t:
+                self.running = None
+            self.cond.notify_all()
+
+    def info(self) -> dict:
+        with self.cond:
+            run = self.running
+            return {"answering": run is not None, "for": run.who if run else None,
+                    "waiting": len(self.tickets) - (1 if run else 0)}
 
 
 class LinkError(Exception):
@@ -285,7 +363,7 @@ class Coordinator:
         self.local_host = StageHost(name or sysinfo.device_name(), models_dir, secrets.token_hex(16), local_max_mem,
                                     device_id)
         self.lock = threading.RLock()
-        self.gen_lock = threading.Lock()
+        self.queue = Queue()
         self.devices: dict[str, Device] = {}
         local = Device(self.local_host.id, self.local_host.name, "127.0.0.1", 0, "local", "this device",
                        LocalLink(self.local_host), LocalLink(self.local_host), enabled=lend_local)
@@ -315,6 +393,7 @@ class Coordinator:
         self.disc = {"listening": False, "error": "", "send_error": "", "heard": 0, "last_heard": None}
         self._ignore: dict[str, float] = {}  # devices of other rooms, by id, until this time
         self.throttle = rooms.Throttle()
+        self._old_host_at = 0.0  # when a host of an older version last answered
 
     @property
     def link_code(self) -> str:
@@ -334,6 +413,7 @@ class Coordinator:
         if self.discovery:
             self._spawn(self._discovery_loop)
             self._spawn(self._beacon_loop)
+        self._spawn(self._room_info_loop)
         models = self.list_models()
         if models and self.model is None:
             try:
@@ -565,6 +645,7 @@ class Coordinator:
             self._apps_joined.clear()
         self._save_room()
         if role == "host":
+            threading.Thread(target=rooms.room_key, args=(code, self.local_host.id), daemon=True).start()
             self.log("room", f"Room {code} is open. Other devices on this network can join it with this code.")
         else:
             self.log("room", f"Looking for room {code} on this network…")
@@ -618,35 +699,133 @@ class Coordinator:
         if self.room["role"] == "host":
             info["members"] = members
         else:
-            info["connected"] = bool(self.local_host.last_contact and time.time() - self.local_host.last_contact < 10)
+            room, now = self.room, time.time()
+            info["connected"] = bool(self.local_host.last_contact and now - self.local_host.last_contact < 10)
             info["lent_to"] = self.local_host.owner_name if self.local_host.owner not in ("", self.local_host.id) else ""
+            info["host_connected"] = bool(room.get("host_url") and now - room.get("info_at", 0) < HOST_FRESH_S)
+            info["host_model"] = room.get("host_model") if info["host_connected"] else None
+            info["host_old"] = bool(not room.get("host_url") and now - self._old_host_at < 30
+                                    and now - room.get("since", now) > HOST_FRESH_S)
         return info
 
-    def _join_app(self, ip: str, msg: dict) -> None:
-        """A room host is on the network: offer it this device. The host accepts only its own room code."""
-        key = str(msg.get("id", ip))
-        if time.time() - self._apps_joined.get(key, 0) < 10:
-            return
-        self._apps_joined[key] = time.time()
+    # ---- the room host, seen from a member ----------------------------------------------
+    def hello(self, nonce: str) -> dict | None:
+        """The host's answer to /api/room/hello: a proof that it knows the room code."""
+        room = self.room
+        if not room or room["role"] != "host":
+            return None
+        nonce = str(nonce)[:128]
+        return {"id": self.local_host.id, "version": __version__,
+                "proof": rooms.proof(room["code"], self.local_host.id, nonce)}
+
+    def check_host(self, url: str) -> bool:
+        """Is the app at url the host of this device's room? It must prove that it knows the code.
+
+        Only a checked host gets the room code from this device (for lending, room info and chat).
+        """
         import urllib.error
         import urllib.request
 
         room = self.room
         if not room or room["role"] != "member":
+            return False
+        url = url.rstrip("/")
+        nonce = secrets.token_hex(16)
+        try:
+            with urllib.request.urlopen(f"{url}/api/room/hello?nonce={nonce}", timeout=4) as r:
+                data = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and str(e.headers.get("Server", "")).startswith("SwarmofHope/0."):
+                self._old_host_at = time.time()  # an older app: it does not know /api/room/hello
+            return False
+        except Exception:
+            return False
+        if not isinstance(data, dict) or not rooms.proof_ok(room["code"], str(data.get("id", "")), nonce,
+                                                            data.get("proof")):
+            return False
+        with self.lock:
+            if self.room is not room:
+                return False
+            new = room.get("host_url") != url
+            room["host_url"], room["host_id"] = url, str(data["id"])
+        if new:
+            self._host_info()
+        return True
+
+    def _drop_host(self) -> None:
+        with self.lock:
+            if self.room:
+                for k in ("host_url", "host_id", "host_model", "info_at"):
+                    self.room.pop(k, None)
+            self._apps_joined.clear()
+
+    def _host_info(self) -> None:
+        """Ask the checked host for the room's model."""
+        import urllib.error
+        import urllib.request
+
+        room = self.room
+        url = room.get("host_url") if room and room["role"] == "member" else None
+        if not url:
             return
+        try:
+            req = urllib.request.Request(f"{url}/api/room/info", headers={"X-Swarm-Code": room["code"]})
+            with urllib.request.urlopen(req, timeout=4) as r:
+                data = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 404):  # the code changed, or it is not a host now
+                self._drop_host()
+            return
+        except Exception:
+            return
+        with self.lock:
+            if self.room is room and room.get("host_url") == url:
+                m = data.get("model") if isinstance(data, dict) else None
+                room["host_model"] = {"id": str(m.get("id", "")), "name": str(m.get("name", ""))[:80]} \
+                    if isinstance(m, dict) else None
+                if data.get("host_name"):
+                    room["host_name"] = str(data["host_name"])[:64]
+                room["info_at"] = time.time()
+
+    def _room_info_loop(self) -> None:
+        while not self._stop.is_set():
+            self._host_info()
+            self._stop.wait(HOST_INFO_S)
+
+    def host_room_info(self) -> dict:
+        """The host's answer to /api/room/info."""
+        m = self.model
+        return {"version": __version__, "host_name": self.local_host.name,
+                "model": {"id": m.id, "name": display_name(m.id)} if m else None}
+
+    def _join_app(self, ip: str, msg: dict) -> None:
+        """A room host is on the network. Check that it is this room's host (check_host).
+        Then offer it this device for lending, if lending is on."""
+        key = str(msg.get("id", ip))
+        if time.time() - self._apps_joined.get(key, 0) < 10:
+            return
+        self._apps_joined[key] = time.time()
+        import urllib.request
+
+        room = self.room
+        if not room or room["role"] != "member":
+            return
+        url = f"http://{ip}:{int(msg.get('http_port', 8470))}"
+        if not self.check_host(url):
+            return  # a host of another room, or a device that does not know the code
+        if key not in self._apps_told:
+            self._apps_told.add(key)
+            room["host_name"] = room.get("host_name") or str(msg.get("name", ip))[:64]
+            self.log("room", f"Joined room {room['code']}, hosted by {room['host_name']}.")
+        local = self.devices.get(self.local_host.id)
+        if not (self.worker_port and local is not None and local.enabled):
+            return  # lending is off: this device only chats
         body = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id, "name": self.local_host.name,
                 "port": self.worker_port, "platform": sysinfo.platform_label()}
         try:
-            req = urllib.request.Request(f"http://{ip}:{int(msg.get('http_port', 8470))}/api/join",
-                                         data=json.dumps(body).encode(),
+            req = urllib.request.Request(f"{url}/api/join", data=json.dumps(body).encode(),
                                          headers={"Content-Type": "application/json", "X-Swarm-Code": room["code"]})
             urllib.request.urlopen(req, timeout=4).read()
-            if room.get("host_name") != msg.get("name") or key not in self._apps_told:
-                room["host_name"] = str(msg.get("name", ip))[:64]
-                self._apps_told.add(key)
-                self.log("room", f"Joined room {room['code']}, hosted by {room['host_name']}.")
-        except urllib.error.HTTPError:
-            pass  # a host of another room
         except Exception:
             pass
 
@@ -687,9 +866,9 @@ class Coordinator:
             if not msg or msg.get("id") == self.local_host.id:
                 continue
             if msg["kind"] == "app":
-                local = self.devices.get(self.local_host.id)
-                if (self.role == "member" and msg.get("room") and self.worker_port
-                        and local is not None and local.enabled):
+                key = str(msg.get("id", ip))
+                if (self.role == "member" and msg.get("room")
+                        and time.time() - self._apps_joined.get(key, 0) >= 10):
                     threading.Thread(target=self._join_app, args=(ip, msg), daemon=True).start()
                 continue
             self.disc["heard"] += 1
@@ -837,13 +1016,31 @@ class Coordinator:
 
     # ---- generation ---------------------------------------------------------------
     def generate(self, ids: list[int], max_new: int = 256, temperature: float = 0.7, top_k: int = 40,
-                 seed: int | None = None, on_event=None, cancel: threading.Event | None = None) -> tuple[list[int], dict]:
-        """Run one answer through the chain. Heals and continues if a device fails."""
+                 seed: int | None = None, on_event=None, cancel: threading.Event | None = None,
+                 ticket: Ticket | None = None, gone=None) -> tuple[list[int], dict]:
+        """Run one answer through the chain. Heals and continues if a device fails.
+
+        The answer waits for its turn in the queue first. ticket: a place that the caller
+        took with queue.join(); else this call takes one. gone(): true when the asker went away.
+        """
         emit = on_event or (lambda e: None)
         rng = np.random.default_rng(seed)
         out: list[int] = []
         stats = {"prefill_s": 0.0, "decode_s": 0.0, "decode_tokens": 0, "heals": 0}
-        with self.gen_lock:
+        if ticket is None:
+            ticket = self.queue.join("here", force=True)
+        waited = []
+
+        def on_wait(ahead: int) -> None:
+            waited.append(ahead)
+            emit({"type": "queued", "ahead": ahead})
+
+        if not self.queue.wait_turn(ticket, on_wait, gone or (lambda: cancel is not None and cancel.is_set())):
+            emit({"type": "stopped"})
+            return [], stats
+        if waited:
+            emit({"type": "queued", "ahead": 0})  # its turn now
+        try:
             m = self.model
             heals = 0
             while True:
@@ -911,6 +1108,8 @@ class Coordinator:
                             d.data.call({"op": "reset", "epoch": epoch, "session": session}, timeout=3)
                         except LinkError:
                             pass
+        finally:
+            self.queue.leave(ticket)
         if stats["decode_tokens"]:
             self.stats["tokens_per_s"] = round(stats["decode_tokens"] / stats["decode_s"], 2)
         self.stats["answers"] += 1
@@ -932,7 +1131,8 @@ class Coordinator:
                 "plan_state": self.plan_state,
                 "plan_error": self.plan_error,
                 "mode": self.mode,
-                "busy": self.gen_lock.locked(),
+                "busy": self.queue.running is not None,
+                "queue": self.queue.info(),
                 "stats": dict(self.stats),
                 "events": list(self.events[-20:]),
                 "downloads": dict(self.downloads),

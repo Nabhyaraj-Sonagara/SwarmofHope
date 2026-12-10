@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "swarmofhope"
-version = "0.2.0"
+version = "0.3.0"
 description = "Run one large language model over many small devices on your own network."
 readme = "README.md"
 requires-python = ">=3.9"

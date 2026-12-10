@@ -27,7 +27,7 @@ jobs:
       - name: Make the app icon
         run: |
           mkdir -p build/SwarmofHope.iconset
-          src=swarmofhope/web/icons/icon-1024.png
+          src=swarmofhope/web/icons/app-icon-1024.png
           for s in 16 32 128 256 512; do
             sips -z $s $s $src --out build/SwarmofHope.iconset/icon_${s}x${s}.png >/dev/null
             d=$((s*2)); sips -z $d $d $src --out build/SwarmofHope.iconset/icon_${s}x${s}@2x.png >/dev/null
@@ -48,7 +48,10 @@ jobs:
           APP=dist/SwarmofHope.app
           PL=$APP/Contents/Info.plist
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" $PL
-          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'SwarmofHope connects to the devices in your swarm on this network.'" $PL
+          /usr/libexec/PlistBuddy -c "Set :CFBundleName 'Swarm of Hope'" $PL
+          /usr/libexec/PlistBuddy -c "Delete :CFBundleDisplayName" $PL 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Swarm of Hope'" $PL
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Swarm of Hope connects to the devices in your swarm on this network.'" $PL
           /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" $PL || true
           codesign --force --deep --sign - $APP   # ad-hoc signature (not notarized)
 
@@ -61,7 +64,7 @@ jobs:
           cp -R dist/SwarmofHope.app build/dmg/
           ln -s /Applications build/dmg/Applications
           DMG=SwarmofHope-$VERSION-arm64.dmg
-          hdiutil create -volname "SwarmofHope" -srcfolder build/dmg -ov -format UDZO "$DMG"
+          hdiutil create -volname "Swarm of Hope" -srcfolder build/dmg -ov -format UDZO "$DMG"
           hdiutil verify "$DMG"
           echo "DMG=$DMG" >> "$GITHUB_ENV"
 
@@ -85,5 +88,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --title "SwarmofHope $GITHUB_REF_NAME" \
+          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" --title "Swarm of Hope $GITHUB_REF_NAME" \
             --notes "Mac app (Apple silicon). Not notarized. The first time, right-click the app and pick Open."

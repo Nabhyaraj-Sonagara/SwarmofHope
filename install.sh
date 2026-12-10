@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SwarmofHope installer for macOS, Linux and Android (Termux).
+# Swarm of Hope installer for macOS, Linux and Android (Termux).
 #
 #   curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 #
@@ -19,7 +19,7 @@ DIR="${SWARMOFHOPE_DIR:-$HOME/.swarmofhope}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
-die() { printf 'SwarmofHope install: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Swarm of Hope install: %s\n' "$*" >&2; exit 1; }
 
 TERMUX=0
 if [ -n "${PREFIX:-}" ] && [ -d "${PREFIX}/bin" ] && case "$PREFIX" in *com.termux*) true;; *) false;; esac; then
@@ -44,7 +44,7 @@ done
 [ -n "$PY" ] || die "Python 3.9 or later is necessary. On a Mac: install it from https://www.python.org/downloads/ (or brew install python)."
 
 # 2. Get the source.
-say "Getting SwarmofHope ($REF)..."
+say "Getting Swarm of Hope ($REF)..."
 mkdir -p "$DIR"
 SRC="$DIR/src"
 TMP="$(mktemp -d)"
@@ -83,13 +83,13 @@ ln -sf "$DIR/venv/bin/swarmofhope" "$BIN/swarmofhope"
 
 # 5. An entry in the app menu (Linux desktops). On a Mac, the .dmg gives an app for the Dock.
 if [ "$ROLE" != worker ] && [ "$TERMUX" = 0 ] && [ "$(uname -s)" = Linux ]; then
-  cp "$SRC/swarmofhope/web/icons/icon-512.png" "$DIR/icon.png"
+  cp "$SRC/swarmofhope/web/icons/app-icon-512.png" "$DIR/icon.png"
   APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
   mkdir -p "$APPS"
   cat > "$APPS/swarmofhope.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=SwarmofHope
+Name=Swarm of Hope
 Comment=Run one language model across the devices on your network
 Exec="$DIR/venv/bin/swarmofhope"
 Icon=$DIR/icon.png
@@ -107,14 +107,14 @@ else
   "$BIN/swarmofhope" selftest || die "the self test failed"
 fi
 
-say "SwarmofHope is installed."
+say "Swarm of Hope is installed."
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH, or run $BIN/swarmofhope";; esac
 if [ "$ROLE" = worker ]; then
   echo "Lend this device to a swarm:   swarmofhope worker --join <app-address>:8470 --code <group-code>"
   echo "(The app shows this command under Add Device.)"
 else
   echo "Start the app:                 swarmofhope   (it opens in its own window)"
-  [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open SwarmofHope from your app menu."
+  [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open Swarm of Hope from your app menu."
   echo "Get a model (about 1 GB):      swarmofhope download Qwen/Qwen2.5-0.5B-Instruct"
   echo "Lend another device:           run this installer there with SWARMOFHOPE_ROLE=worker"
 fi

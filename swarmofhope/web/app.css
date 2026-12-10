@@ -72,6 +72,8 @@ body { overflow: hidden; }
 .msg__head { display: flex; align-items: center; gap: var(--cds-spacing-03); margin-bottom: var(--cds-spacing-03); font-size: var(--type-label-size); line-height: var(--type-label-line); font-weight: 600; }
 .msg__avatar { display: inline-grid; place-items: center; width: 24px; height: 24px; background: var(--cds-chat-avatar-agent); color: var(--cds-text-inverse); }
 .msg__avatar .cds--icon { width: 16px; height: 16px; }
+.msg__avatar--mark { background: none; }
+.msg__avatar--mark img { display: block; width: 24px; height: 24px; }
 .msg__body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cds-text-primary); }
 .msg__meta { display: flex; align-items: center; gap: var(--cds-spacing-02); margin-top: var(--cds-spacing-03); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
 .msg__meta--failed { color: var(--cds-text-error); }
