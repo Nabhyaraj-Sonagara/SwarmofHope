@@ -18,11 +18,8 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 
 ### macOS, Linux and Android (Termux): one command
 
-The repository is private, so the installer needs a GitHub token that can read it. With the GitHub CLI:
-
 ```bash
-export GITHUB_TOKEN=$(gh auth token)
-curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
 The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. It does not use sudo. It runs a self test at the end.
@@ -33,8 +30,7 @@ The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command 
 ### Windows (not tested yet)
 
 ```powershell
-$env:GITHUB_TOKEN = (gh auth token)
-irm -Headers @{Authorization="Bearer $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 ```
 
 ### From source
