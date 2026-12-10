@@ -39,6 +39,7 @@ from .model import Config, Stage
 from .weights import RemoteWeightStore, WeightStore
 
 DEFAULT_PORT = 7100
+IDLE_S = 120  # a device lent to one swarm can go to another swarm after this many idle seconds
 
 
 def top_k_pack(row: np.ndarray, top_k: int) -> np.ndarray:
@@ -68,6 +69,11 @@ class StageHost:
         self.lock = threading.RLock()
         self._load_token = 0
         self.last_contact = 0.0
+        # Which swarm (coordinator id) holds the layers. The app on this device (owner == self.id)
+        # always comes first; another swarm can take the device only when it is free or idle.
+        self.owner = ""
+        self.owner_name = ""
+        self.last_use = 0.0
 
     # ---- facts ------------------------------------------------------------
     def info(self) -> dict:
@@ -81,15 +87,25 @@ class StageHost:
             "cpus": sysinfo.cpu_count(), "mem_free": free, "mem_budget": budget, "mem_total": sysinfo.total_memory(),
             "state": self.state, "error": self.error, "progress": round(self.progress, 3),
             "fetched_mb": round(self.fetched_mb, 1), "epoch": self.epoch, "model": self.model,
+            "owner": self.owner if self.state in ("loading", "ready") else "",
+            "owner_name": self.owner_name if self.state in ("loading", "ready") else "",
+            "idle_s": round(time.time() - self.last_use, 1) if self.last_use else None,
             "stage": self.stage.info() if self.stage and self.state == "ready" else None,
         }
 
     # ---- assignment ------------------------------------------------------
     def assign(self, h: dict) -> dict:
         epoch, model, start, end = int(h["epoch"]), str(h["model"]), int(h["start"]), int(h["end"])
+        owner, owner_name = str(h.get("owner", "")), str(h.get("owner_name", ""))
         with self.lock:
+            held = self.state in ("loading", "ready") and self.owner
+            if held and owner != self.owner and owner != self.id and time.time() - self.last_use < IDLE_S:
+                return {"ok": False, "error": f"busy: this device is in the swarm of {self.owner_name or 'another app'}"}
+            if owner != self.owner:
+                self.epoch = 0  # a new swarm: its epochs start fresh
             if epoch < self.epoch:
                 return {"ok": False, "error": f"stale epoch {epoch} (now {self.epoch})"}
+            self.owner, self.owner_name, self.last_use = owner, owner_name, time.time()
             same = (self.stage is not None and self.state == "ready" and self.model == model
                     and self.stage.start == start and self.stage.end == end)
             self.epoch = epoch
@@ -131,10 +147,13 @@ class StageHost:
                 if token == self._load_token:
                     self.stage, self.state, self.error = None, "error", f"{type(e).__name__}: {e}"
 
-    def release(self) -> None:
+    def release(self, owner: str | None = None) -> None:
         with self.lock:
+            if owner is not None and self.owner and owner not in (self.owner, self.id):
+                return  # only the swarm that holds the layers (or this device's own app) can free them
             self._load_token += 1
             self.stage, self.state, self.model, self.progress = None, "idle", "", 0.0
+            self.owner = self.owner_name = ""
 
     # ---- compute ---------------------------------------------------------
     def _check_epoch(self, h: dict) -> Stage:
@@ -147,6 +166,7 @@ class StageHost:
     def forward(self, h: dict, array: np.ndarray) -> tuple[dict, np.ndarray]:
         with self.lock:
             stage = self._check_epoch(h)
+            self.last_use = time.time()
             t0 = time.perf_counter()
             out = stage.forward(str(h["session"]), int(h["pos"]), array, all_logits=bool(h.get("all_logits")))
             ms = (time.perf_counter() - t0) * 1000
@@ -173,7 +193,7 @@ class StageHost:
         if op == "assign":
             return self.assign(h), None
         if op == "release":
-            self.release()
+            self.release(str(h.get("owner", "")))
             return {"ok": True}, None
         if op == "forward":
             return self.forward(h, array)

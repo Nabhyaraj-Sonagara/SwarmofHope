@@ -56,9 +56,22 @@ swarmofhope selftest
 - Discovery uses **IPv4 UDP broadcast on port 47474** (to 255.255.255.255 and to x.y.z.255 of each LAN address). There is no IPv6 or mDNS discovery yet.
 - Workers say "worker here" every 2 seconds, and the app connects to them on TCP port 7100.
 - The app says "app here" every 2 seconds. A worker started with `--code` that hears it joins the app over HTTP (port 8470).
-- Only `swarmofhope worker` lends a device. Two copies of the app (for example two Macs with the .dmg) do not lend to each other yet.
+- The app also lends its own device, on TCP port 7100 (or the next free port up to 7119). Turn this off with `swarmofhope app --no-lend`.
 - Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
 - If discovery does not work, join by address: `swarmofhope worker --join <app-address>:8470 --code <code>`. The app shows its address and code under **Add Device…**.
+
+### Two apps that pool (for example two Macs with the .dmg)
+
+Two apps use each other's devices only when they have the **same group code**. Each app makes its own code, so pair them one time:
+
+1. Get the **pair link** of app A: `http://127.0.0.1:8470/pair?code=<code of app A>`. The code is in **Add Device…** on app A. The `swarmofhope app` command prints the full link, and `/api/status` gives it as `join.pair`.
+2. On device B, open that link in a browser while app B runs, and press **Use This Code**. App B now has the code of app A. Only a page on device B itself can change its code.
+3. In a few seconds each app shows the other device in its device list, and an answer can use the memory of both.
+
+Who gets a device:
+- The app on a device always comes first on its own device. When you ask app B a question, app B takes its device back.
+- Another app uses a device only when that device is free, or when its owner has not used it for 2 minutes. A device that another app uses shows the name of that app.
+- If a device gets busy during a plan, the app plans again without it.
 
 Common blocks:
 - **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, allow incoming connections for it.
@@ -107,13 +120,14 @@ It follows the system light, dark and increased-contrast settings.
 - v1 is for trusted groups: your own devices and people you vouch for. Any device that holds layers can read the text that passes through it.
 - Devices other than this one need the group code. The group link sets it once as a cookie.
 - The app refuses requests from other web sites (Origin check) and allows no inline script (Content Security Policy).
+- Only a page on the same device can change the group code (pair link). The app checks the Host header too, so a web site cannot use DNS rebinding to reach it.
 - Traffic between devices is not encrypted yet. Use it only on a network you trust.
 
 ## Tests
 
 ```bash
 swarmofhope selftest            # 2 devices give the same answer as 1 device
-python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code
+python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, two apps that pool
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
 swarmofhope doctor              # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)

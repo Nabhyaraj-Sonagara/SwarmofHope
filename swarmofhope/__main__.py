@@ -42,6 +42,9 @@ def app_main(argv: list[str]) -> None:
         if not ip.startswith("127."):
             print(f"  on a phone or tablet on this network: http://{ip}:{port}/?code={coord.code}")
             print(f"  add a worker:  swarmofhope worker --join {ip}:{port} --code {coord.code}")
+            if coord.worker_port:
+                print(f"  pool with another device that runs the app: open this there: "
+                      f"http://127.0.0.1:{DEFAULT_HTTP_PORT}/pair?code={coord.code}")
             break
     if not args.no_browser:
         webbrowser.open(url)

@@ -28,7 +28,7 @@ from . import discovery, protocol, sysinfo
 from .model import Config
 from .plan import layer_bytes_from_store
 from .weights import WeightStore
-from .worker import DEFAULT_PORT, StageHost
+from .worker import DEFAULT_PORT, IDLE_S, StageHost, WorkerServer
 
 HEARTBEAT_S = 1.0
 GRACE_S = 10.0  # Wi-Fi power saving can drop a device for a few seconds; wait this long before "offline"
@@ -142,6 +142,7 @@ class Device:
             "load_state": i.get("state", ""), "load_progress": i.get("progress", 0), "fetched_mb": i.get("fetched_mb", 0),
             "load_error": i.get("error", ""), "compute_ms": round(self.last_compute_ms, 1),
             "network_ms": round(self.last_network_ms, 1), "tokens_served": self.tokens_served, "error": self.error,
+            "owner": i.get("owner", ""), "owner_name": i.get("owner_name", ""),
         }
 
 
@@ -269,7 +270,7 @@ def split_layers(per: list[int], embed: int, head: int, budgets: list[int]) -> l
 class Coordinator:
     def __init__(self, models_dir: str, code: str = "", name: str | None = None, lend_local: bool = True,
                  grace_s: float = GRACE_S, local_max_mem: int = 0, discovery: bool = True,
-                 device_id: str | None = None):
+                 device_id: str | None = None, lend_network: bool | None = None):
         self.models_dir = models_dir
         os.makedirs(models_dir, exist_ok=True)
         self.code = code or uuid.uuid4().hex[:8]
@@ -297,11 +298,19 @@ class Coordinator:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.http_port = 0  # set by server.serve()
+        # Lend this device to other apps on the network too (same group code only).
+        self.lend_network = (discovery and lend_local) if lend_network is None else lend_network
+        self.worker_port = 0
+        self._worker_srv = None
+        self._apps_told: set[str] = set()
+        self._apps_joined: dict[str, float] = {}
         self.disc = {"listening": False, "error": "", "send_error": "", "heard": 0, "last_heard": None}
 
     # ---- life ---------------------------------------------------------------
     def start(self) -> None:
         self._spawn(self._heartbeat_loop)
+        if self.lend_network:
+            self._start_worker_server()
         if self.discovery:
             self._spawn(self._discovery_loop)
             self._spawn(self._beacon_loop)
@@ -319,6 +328,9 @@ class Coordinator:
 
     def stop(self) -> None:
         self._stop.set()
+        if self._worker_srv is not None:
+            self._worker_srv.shutdown()
+            self._worker_srv.server_close()
         for d in self.devices.values():
             for link in (d.ctrl, d.data):
                 if link:
@@ -376,7 +388,7 @@ class Coordinator:
         try:
             info, _ = d.ctrl.call({"op": "info"})
         except LinkError as e:
-            d.error = str(e)
+            d.error = "This device uses another group code." if "wrong group code" in str(e) else str(e)
             if d.state == "connecting":
                 d.state = "offline"
             return
@@ -407,7 +419,7 @@ class Coordinator:
             if d in self.chain:
                 self._invalidate(f"{d.name} was removed")
         try:
-            d.ctrl.call({"op": "release"}, timeout=2)
+            d.ctrl.call({"op": "release", "owner": self.local_host.id}, timeout=2)
         except LinkError:
             pass
         d.ctrl.close()
@@ -476,6 +488,69 @@ class Coordinator:
 
         threading.Thread(target=beat, daemon=True).start()
 
+    def _start_worker_server(self) -> None:
+        """Serve this device's own layers to other apps on the network, like `swarmofhope worker`."""
+        for port in range(DEFAULT_PORT, DEFAULT_PORT + 20):
+            try:
+                srv = WorkerServer(("0.0.0.0", port), self.local_host)
+            except OSError:
+                continue
+            self._worker_srv, self.worker_port = srv, port
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            return
+        self.log("warn", "Cannot lend this device to other apps: no free TCP port near 7100.")
+
+    def set_code(self, code: str) -> None:
+        """Use another group code (to pool with another app). Saved for the next start."""
+        code = code.strip()
+        if not (4 <= len(code) <= 64) or not all(ch.isalnum() or ch in "-_" for ch in code):
+            raise ValueError("A group code has 4 to 64 letters, digits, - or _.")
+        with self.lock:
+            self.code = code
+            self.local_host.code = code
+            for d in self.devices.values():
+                for link in (d.ctrl, d.data):
+                    if isinstance(link, RemoteLink):
+                        link.code = code
+                        link.close()
+            self._apps_told.clear()
+        try:
+            path = os.path.join(sysinfo.data_dir(), "group-code")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as f:
+                f.write(code)
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+        self.log("join", "This app now uses the new group code.")
+        for d in list(self.devices.values()):
+            if d.kind == "remote":
+                threading.Thread(target=self._probe, args=(d,), daemon=True).start()
+
+    def _join_app(self, ip: str, msg: dict) -> None:
+        """Another app is on the network: offer it this device's layers (it accepts only our group code)."""
+        key = str(msg.get("id", ip))
+        if time.time() - self._apps_joined.get(key, 0) < 10:
+            return
+        self._apps_joined[key] = time.time()
+        import urllib.error
+        import urllib.request
+
+        body = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id, "name": self.local_host.name,
+                "port": self.worker_port, "platform": sysinfo.platform_label()}
+        try:
+            req = urllib.request.Request(f"http://{ip}:{int(msg.get('http_port', 8470))}/api/join",
+                                         data=json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", "X-Swarm-Code": self.code})
+            urllib.request.urlopen(req, timeout=4).read()
+        except urllib.error.HTTPError as e:
+            if e.code == 401 and key not in self._apps_told:
+                self._apps_told.add(key)
+                self.log("warn", f"Found the app on {msg.get('name', ip)}, but it uses another group code. To pool "
+                                 "the two devices, open its pair link on this device (Add Device on that app).")
+        except Exception:
+            pass
+
     def _beacon_loop(self) -> None:
         """Say "app here" on the network, so workers can print it and join over HTTP."""
         sock = discovery.sender()
@@ -483,7 +558,13 @@ class Coordinator:
         while not self._stop.is_set():
             if self.http_port:
                 err = discovery.send(sock, {"app": "swarmofhope", "v": 1, "kind": "app", "id": self.local_host.id,
-                                            "name": self.local_host.name, "http_port": self.http_port})
+                                            "name": self.local_host.name, "http_port": self.http_port,
+                                            "worker_port": self.worker_port})
+                local = self.devices.get(self.local_host.id)
+                if self.worker_port and local is not None and local.enabled:
+                    discovery.send(sock, {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id,
+                                          "name": self.local_host.name, "port": self.worker_port,
+                                          "platform": sysinfo.platform_label()})
                 self.disc["send_error"] = err
                 if err and not told:
                     told = True
@@ -504,7 +585,12 @@ class Coordinator:
             except (socket.timeout, OSError):
                 continue
             msg = discovery.parse(raw)
-            if not msg or msg["kind"] != "worker" or msg.get("id") == self.local_host.id:
+            if not msg or msg.get("id") == self.local_host.id:
+                continue
+            if msg["kind"] == "app":
+                local = self.devices.get(self.local_host.id)
+                if self.worker_port and local is not None and local.enabled:
+                    threading.Thread(target=self._join_app, args=(ip, msg), daemon=True).start()
                 continue
             self.disc["heard"] += 1
             self.disc["last_heard"] = time.time()
@@ -519,9 +605,18 @@ class Coordinator:
     # ---- planning ---------------------------------------------------------------
     def candidates(self) -> list[Device]:
         with self.lock:
-            devs = [d for d in self.devices.values() if d.enabled and d.state == "online" and d.info]
+            devs = [d for d in self.devices.values() if d.enabled and d.state == "online" and d.info
+                    and not self._busy_elsewhere(d)]
         devs.sort(key=lambda d: (d.kind != "local", d.latency_ms or 0, d.id))
         return devs
+
+    def _busy_elsewhere(self, d: Device) -> bool:
+        """Is this device holding layers for another app's swarm, and in use?"""
+        if d.kind == "local":
+            return False
+        owner = d.info.get("owner") or ""
+        idle = d.info.get("idle_s")
+        return bool(owner) and owner != self.local_host.id and (idle is None or idle < IDLE_S)
 
     def make_plan(self) -> list[tuple[Device, int, int, int]]:
         m = self.model
@@ -550,7 +645,7 @@ class Coordinator:
         raise RuntimeError(f"Not enough memory: {display_name(m.id)} needs about {need:.1f} GB, "
                            f"the swarm has {have:.1f} GB free. Add a device or pick a smaller model.")
 
-    def ensure_ready(self, on_event=None, timeout: float = 1800) -> list[Device]:
+    def ensure_ready(self, on_event=None, timeout: float = 1800, _tries: int = 3) -> list[Device]:
         """Split the model over the devices and wait until each device has its layers."""
         with self.lock:
             if self.chain and all(d.state in ("online", "suspect") for d in self.chain):
@@ -567,6 +662,7 @@ class Coordinator:
         index = m.store.index()
         for d, s, e, b in plan:
             h = {"op": "assign", "epoch": epoch, "model": m.id, "start": s, "end": e, "config": m.config,
+                 "owner": self.local_host.id, "owner_name": self.local_host.name,
                  "generation_config": m.generation_config}
             if d.kind == "local":
                 h["local_dir"] = m.folder
@@ -576,6 +672,14 @@ class Coordinator:
             try:
                 d.ctrl.call(h, timeout=30)
             except LinkError as err:
+                if "busy:" in str(err) and _tries > 1:
+                    # another app started to use this device since we last looked: plan again without it
+                    try:
+                        d.info, _ = d.ctrl.call({"op": "info"}, timeout=5)
+                    except LinkError:
+                        d.state = "offline"
+                    self.log("info", f"{d.name} is in use by another app now. Planning again without it.")
+                    return self.ensure_ready(on_event, timeout, _tries - 1)
                 self._fail_plan(f"{d.name} could not take layers {s}-{e - 1}: {err}")
         names = ", ".join(f"{d.name} {s}-{e - 1}" for d, s, e, _ in plan)
         self.log("plan", f"Split {m.cfg.num_layers} layers over {len(plan)} device(s): {names}.")

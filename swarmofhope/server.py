@@ -20,6 +20,7 @@ group code (the link the app shows has it), so only people you give the link to 
 from __future__ import annotations
 
 import hmac
+import html
 import json
 import mimetypes
 import os
@@ -50,8 +51,17 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- helpers -------------------------------------------------------------
     def _local(self) -> bool:
+        """A request from this device, by a page or program that addressed it as this device.
+
+        The Host check stops DNS rebinding: a web site whose name points to 127.0.0.1 must not
+        count as this device.
+        """
         ip = self.client_address[0]
-        return ip.startswith("127.") or ip in ("::1", "::ffff:127.0.0.1")
+        if not (ip.startswith("127.") or ip in ("::1", "::ffff:127.0.0.1")):
+            return False
+        raw = (self.headers.get("Host") or "").strip().lower()
+        host = raw[1:raw.find("]")] if raw.startswith("[") else raw.split(":", 1)[0]
+        return host in ("", "127.0.0.1", "localhost", "::1") or host.startswith("127.")
 
     def _given_code(self) -> str:
         q = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
@@ -109,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         if path.startswith("/weights/"):
             return self._weights(path)
+        if path == "/pair":
+            return self._pair_page(url.query)
         if not self._allowed():
             if path in ("/", "/index.html"):
                 return self._send(401, _locked_page(), "text/html; charset=utf-8")
@@ -132,6 +144,47 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"object": "list", "data": data})
         return self._static(path)
 
+    def _pair_page(self, query: str) -> None:
+        """Ask the person on this device to use another app's group code. Only this device can open it."""
+        if not self._local():
+            return self._error(403, "Open the pair link on the device that should join.")
+        code = urllib.parse.parse_qs(query).get("code", [""])[0]
+        if not code or not all(ch.isalnum() or ch in "-_" for ch in code) or len(code) > 64:
+            return self._error(400, "This pair link has no valid group code.")
+        esc = html.escape(code)
+        page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+                "<title>Pair · SwarmofHope</title><link rel=stylesheet href=/static/tokens.css>"
+                "<link rel=stylesheet href=/static/iris.css><link rel=stylesheet href=/static/app.css>"
+                "<body class='ir-root locked'><main class=locked__card>"
+                "<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>Join This Swarm?</h1>"
+                f"<p>This app will use the group code <b>{esc}</b>. Then this device and the app that showed the link "
+                "can use each other's memory. Phones and tablets that use this app's old link must open the new link.</p>"
+                "<form method=post action=/pair><input type=hidden name=code value='" + esc + "'>"
+                "<button class='ir-btn ir-btn--accent' type=submit>Use This Code</button></form></main></body>")
+        self._send(200, page.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
+
+    def _pair_post(self) -> None:
+        if not self._local():
+            return self._error(403, "Only this device can change its group code.")
+        if not self._same_origin():
+            return self._error(403, "cross-site request refused")
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(min(n, 4096)).decode("utf-8", "replace") if n else ""
+        if "json" in (self.headers.get("Content-Type") or ""):
+            try:
+                code = str(json.loads(raw or "{}").get("code", ""))
+            except ValueError:
+                code = ""
+        else:
+            code = urllib.parse.parse_qs(raw).get("code", [""])[0]
+        try:
+            self.coord.set_code(code)
+        except ValueError as e:
+            return self._error(400, str(e))
+        if "json" in (self.headers.get("Content-Type") or ""):
+            return self._json({"ok": True, "code": self.coord.code})
+        return self._send(303, b"", "text/plain", {"Location": "/"})
+
     def _join_info(self) -> dict:
         port = self.server.server_address[1]
         ips = [ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]
@@ -140,6 +193,9 @@ class Handler(BaseHTTPRequestHandler):
             "code": c,
             "links": [f"http://{ip}:{port}/?code={c}" for ip in ips],
             "worker": f"swarmofhope worker --join {ips[0] if ips else '<this-ip>'}:{port} --code {c}",
+            # Open this on another device that runs the app, to give it this group code (then both pool).
+            "pair": f"http://127.0.0.1:{DEFAULT_HTTP_PORT}/pair?code={c}",
+            "lending": bool(self.coord.worker_port),
         }
 
     def _static(self, path: str) -> None:
@@ -204,6 +260,8 @@ class Handler(BaseHTTPRequestHandler):
     # ---- POST ----------------------------------------------------------------
     def do_POST(self):
         path = urllib.parse.urlsplit(self.path).path
+        if path == "/pair":
+            return self._pair_post()
         if not self._allowed():
             return self._error(401, "wrong group code")
         if not self._same_origin():

@@ -241,6 +241,71 @@ def main() -> int:
             print("  SKIP  no broadcast on this network")
         srv3.shutdown()
         coord3.stop()
+
+        print("\n10. two apps lend to each other after pairing")
+        ca = Coordinator(models, code="apple-1111", device_id="app-a", name="App A")
+        cb = Coordinator(models, code="berry-2222", device_id="app-b", name="App B")
+        sa, sb = serve(ca, "0.0.0.0", 0), serve(cb, "0.0.0.0", 0)
+        ca.start(); cb.start()
+        check("each app lends on a TCP port", bool(ca.worker_port and cb.worker_port), f"{ca.worker_port}, {cb.worker_port}")
+        time.sleep(5)
+        b_in_a = ca.devices.get("app-b")
+        check("with different codes, the apps do not use each other",
+              b_in_a is None or b_in_a.state != "online", b_in_a.error if b_in_a else "not listed")
+        # pair: on device B, open A's pair link and press the button (a form POST from this device)
+        page = urllib.request.urlopen(f"http://127.0.0.1:{sb.server_address[1]}/pair?code=apple-1111", timeout=5).read()
+        check("the pair page asks first", b"Use This Code" in page and cb.code == "berry-2222")
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
+                                   data=b"code=evil-0000", headers={"Origin": "http://evil.example",
+                                   "Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
+            check("another web site cannot change the code", False)
+        except urllib.error.HTTPError as e:
+            check("another web site cannot change the code", e.code == 403 and cb.code == "berry-2222")
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
+                                   data=b"code=evil-0000", headers={"Host": "rebind.example:8470",
+                                   "Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
+            check("a DNS-rebinding page cannot change the code", False)
+        except urllib.error.HTTPError as e:
+            check("a DNS-rebinding page cannot change the code", e.code == 403 and cb.code == "berry-2222")
+        opener = urllib.request.build_opener(type("NoRedirect", (urllib.request.HTTPRedirectHandler,),
+                                                  {"redirect_request": lambda *a, **k: None}))
+        try:
+            opener.open(urllib.request.Request(f"http://127.0.0.1:{sb.server_address[1]}/pair", method="POST",
+                        data=b"code=apple-1111", headers={"Content-Type": "application/x-www-form-urlencoded"}), timeout=5)
+        except urllib.error.HTTPError:
+            pass
+        check("pairing set the code", cb.code == "apple-1111" and cb.local_host.code == "apple-1111")
+        t_end = time.time() + 20
+        while time.time() < t_end and not (ca.devices.get("app-b") and ca.devices["app-b"].state == "online"):
+            time.sleep(0.2)
+        if ca.devices.get("app-b") and ca.devices["app-b"].state == "online":
+            check("app A found app B's device", True)
+            body = {"messages": [{"role": "user", "content": "pool"}], "max_tokens": 6, "temperature": 0}
+            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sa.server_address[1]}", "/api/chat", body).read().splitlines()
+                      if l.startswith(b"data: ")]
+            done = [e for e in events if e.get("type") == "done"]
+            check("app A answered with app B's memory", bool(done) and "App B" in done[0].get("devices", []),
+                  done[0].get("devices") if done else events[-1:])
+            info = cb.local_host.info()
+            check("app B shows that it is lent to app A", info["owner"] == "app-a" and info["owner_name"] == "App A")
+            # B now uses its own device: it comes first, and A stops using it
+            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sb.server_address[1]}", "/api/chat", body).read().splitlines()
+                      if l.startswith(b"data: ")]
+            check("app B can still use its own device", any(e.get("type") == "done" for e in events),
+                  events[-1:] if events else "")
+            check("app B took its device back", cb.local_host.owner in ("app-b", ""))
+            events = [json.loads(l[6:]) for l in post(f"http://127.0.0.1:{sa.server_address[1]}", "/api/chat", body).read().splitlines()
+                      if l.startswith(b"data: ")]
+            done = [e for e in events if e.get("type") == "done"]
+            check("app A goes on without app B while app B is in use",
+                  bool(done) and "App B" not in done[0].get("devices", []), done[0].get("devices") if done else events[-1:])
+        else:
+            print("  SKIP  no broadcast on this network")
+        for x in (sa, sb):
+            x.shutdown()
+        ca.stop(); cb.stop()
     finally:
         for p in procs:
             if p.poll() is None:
