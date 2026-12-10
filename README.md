@@ -110,13 +110,12 @@ From another device, send the group code as `Authorization: Bearer <code>`.
 
 ## Design
 
-The interface uses the Iris design system (tokens and components in `design/iris/`, built into `swarmofhope/web/` by `tools/build_web_assets.py`). One web app serves desktop, tablet and phone:
+The interface uses the IBM Carbon Design System: the Carbon theme tokens and components are in `swarmofhope/web/carbon.css`, with no build step (see `design/carbon/SOURCE.md`). The display type is Cormorant Garamond, with the system sans and monospace for the rest. One web app serves desktop, tablet and phone:
 
-- Desktop (1024 px and wider): sidebar with devices, chat in the main pane.
-- Tablet (720 to 1023 px): narrower sidebar, sheets for settings.
-- Phone (below 720 px): the device list is a drawer, and settings open as bottom sheets.
+- Desktop and tablet (720 px and wider): the Carbon header, a side nav with the room and the devices, and the chat in the main pane. Settings open as dialogs.
+- Phone (below 720 px): the side nav opens from the menu button, and dialogs fill the screen.
 
-It follows the system light, dark and increased-contrast settings.
+It follows the system light and dark settings (Carbon white and g100 themes) and the increased-contrast setting.
 
 ## Security
 

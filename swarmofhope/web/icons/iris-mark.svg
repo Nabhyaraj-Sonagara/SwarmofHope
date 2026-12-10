@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
-  <title>Iris</title>
-  <g fill="none" stroke-width="14" stroke-linecap="butt">
-    <path d="M12 100a52 52 0 0 1 104 0" stroke="#f07a93"/>
-    <path d="M30 100a34 34 0 0 1 68 0" stroke="#f2a93b"/>
-    <path d="M48 100a16 16 0 0 1 32 0" stroke="#3fbfc4"/>
-  </g>
-  <circle cx="64" cy="100" r="7" fill="#5a3fd6"/>
-</svg>

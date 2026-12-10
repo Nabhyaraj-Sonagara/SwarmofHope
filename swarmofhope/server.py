@@ -158,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/status":
             st = self.coord.status()
             st["join"] = self._join_info()
+            st["here"] = self._local()  # the browser runs on this device: it may create, join or leave a room
             st["suggested"] = hub.SUGGESTED
             st["version"] = __version__
             return self._json(st)
@@ -176,14 +177,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._error(400, str(e))
         page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Join Room · SwarmofHope</title><link rel=stylesheet href=/static/tokens.css>"
-                "<link rel=stylesheet href=/static/iris.css><link rel=stylesheet href=/static/app.css>"
-                "<body class='ir-root locked'><main class=locked__card>"
-                f"<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>Join Room {code}?</h1>"
+                "<title>Join Room · SwarmofHope</title>" + _HEAD +
+                "<body class='cds--root locked'><main class=locked__card>"
+                f"<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Join Room {code}?</h1>"
                 "<p>This device will lend its memory to the host of this room. When you use this app yourself, "
                 "this device comes first.</p>"
                 f"<form method=post action=/join><input type=hidden name=code value='{code}'>"
-                "<button class='ir-btn ir-btn--accent' type=submit>Join Room</button></form></main></body>")
+                "<button class='cds--btn cds--btn--primary' type=submit>Join Room</button></form></main>" + _THEME + "</body>")
         self._send(200, page.encode(), "text/html; charset=utf-8", {"Cache-Control": "no-store"})
 
     def _room_post(self, path: str) -> None:
@@ -467,13 +467,18 @@ def _download(c: Coordinator, repo: str) -> None:
         st["state"], st["error"] = "error", f"{type(e).__name__}: {e}"
 
 
+# The server's own small pages use the same IBM Carbon styles as the app, in light or dark like the system.
+_HEAD = ("<link rel=icon href=/static/icons/mark.svg type='image/svg+xml'>"
+         "<link rel=stylesheet href=/static/carbon.css><link rel=stylesheet href=/static/app.css>")
+_THEME = "<script src=/static/theme.js></script>"
+
+
 def _locked_page() -> bytes:
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>SwarmofHope</title><link rel=stylesheet href=/static/tokens.css><link rel=stylesheet href=/static/iris.css>"
-            "<link rel=stylesheet href=/static/app.css><body class='ir-root locked'><main class=locked__card>"
-            "<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>SwarmofHope</h1>"
+            "<title>SwarmofHope</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
+            "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>SwarmofHope</h1>"
             "<p>This swarm is private. Open the link that the app shows on the coordinator, "
-            "or scan its code. The link has the group code in it.</p></main></body>").encode()
+            "or scan its code. The link has the group code in it.</p></main>" + _THEME + "</body>").encode()
 
 
 class AppServer(ThreadingHTTPServer):

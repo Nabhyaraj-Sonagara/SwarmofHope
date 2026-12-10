@@ -94,11 +94,11 @@ def main(out: str) -> int:
                 page.wait_for_timeout(2500)
                 page.screenshot(path=os.path.join(out, f"{label}-{scheme}-2-answer.png"))
                 layout(page, f"{label}-{scheme} answer", errors)
-                for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device")):
-                    if sel == "#add-device" and page.locator("#open-side").is_visible():
+                for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device"), (6, "#join-room")):
+                    if sel in ("#add-device", "#join-room") and page.locator("#open-side").is_visible():
                         page.click("#open-side")
                         page.wait_for_timeout(400)
-                        page.screenshot(path=os.path.join(out, f"{label}-{scheme}-5a-devices.png"))
+                        page.screenshot(path=os.path.join(out, f"{label}-{scheme}-{n}a-side.png"))
                     page.click(sel)
                     page.wait_for_timeout(600)
                     page.screenshot(path=os.path.join(out, f"{label}-{scheme}-{n}-{sel[1:]}.png"))

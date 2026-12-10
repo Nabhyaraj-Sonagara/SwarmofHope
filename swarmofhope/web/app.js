@@ -1,24 +1,28 @@
-/* SwarmofHope web app. Plain JavaScript on the Iris ir- classes: no build step, no CDN, works offline. */
+/* SwarmofHope web app on IBM Carbon (carbon.css). Plain JavaScript: no build step, no CDN, works offline. */
 (function () {
   "use strict";
 
-  // ---------------------------------------------------------------- Iris pieces
-  var PATHS = { // Iris line glyphs (24-unit grid, 1.7 stroke), plus a few for this app
-    plus: ["M12 5v14", "M5 12h14"],
-    "arrow-up": ["M12 19V5", "M6 11l6-6 6 6"],
-    "shield-lock": ["M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6l7-3z", "M9.5 11.5h5v4h-5z", "M10.5 11.5v-1.2a1.5 1.5 0 0 1 3 0v1.2"],
-    "shield-alert": ["M12 3l7 3v5.5c0 4.3-3 7.9-7 9.5-4-1.6-7-5.2-7-9.5V6l7-3z", "M12 8.5v4.5", "M12 16v.01"],
-    check: ["M5 12.5l4.5 4.5L19 7.5"],
-    clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7.5V12l3 2"],
-    alert: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7.5v5.5", "M12 16.5v.01"],
-    doc: ["M7 3h7l5 5v13H7z", "M14 3v5h5"],
-    download: ["M12 4v11", "M7 10.5l5 5 5-5", "M5 20h14"],
-    sidebar: ["M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z", "M9 5v14"],
-    info: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 11v5", "M12 7.8v.01"],
-    close: ["M6 6l12 12", "M18 6L6 18"],
-    stop: ["M8 8h8v8H8z"],
-    compose: ["M4 20h4L19 9l-4-4L4 16v4z", "M13.5 6.5l4 4"],
-    layers: ["M12 3l9 5-9 5-9-5 9-5z", "M3 13l9 5 9-5", "M3 17.5l9 5 9-5"]
+  // ---------------------------------------------------------------- Carbon pieces
+  // Icons from @carbon/icons (Apache License 2.0), 32-unit grid, filled with currentColor.
+  var ICONS = {
+    "add": "<path d=\"M17 15 17 8 15 8 15 15 8 15 8 17 15 17 15 24 17 24 17 17 24 17 24 15z\"/>",
+    "send": "<path d=\"M27.45,15.11l-22-11a1,1,0,0,0-1.08.12,1,1,0,0,0-.33,1L7,16,4,26.74A1,1,0,0,0,5,28a1,1,0,0,0,.45-.11l22-11a1,1,0,0,0,0-1.78Zm-20.9,10L8.76,17H18V15H8.76L6.55,6.89,24.76,16Z\"/>",
+    "stop--filled": "<path d=\"M16,2A14,14,0,1,0,30,16,14,14,0,0,0,16,2Zm6,18a2,2,0,0,1-2,2H12a2,2,0,0,1-2-2V12a2,2,0,0,1,2-2h8a2,2,0,0,1,2,2Z\"/>",
+    "close": "<path d=\"M17.4141 16 24 9.4141 22.5859 8 16 14.5859 9.4143 8 8 9.4141 14.5859 16 8 22.5859 9.4143 24 16 17.4141 22.5859 24 24 22.5859 17.4141 16z\"/>",
+    "menu": "<path d=\"M4 6H28V8H4z\"/><path d=\"M4 24H28V26H4z\"/><path d=\"M4 12H28V14H4z\"/><path d=\"M4 18H28V20H4z\"/>",
+    "flow": "<path d=\"M27,22.14V17a2,2,0,0,0-2-2H17V9.86a4,4,0,1,0-2,0V15H7a2,2,0,0,0-2,2v5.14a4,4,0,1,0,2,0V17H25v5.14a4,4,0,1,0,2,0ZM8,26a2,2,0,1,1-2-2A2,2,0,0,1,8,26ZM14,6a2,2,0,1,1,2,2A2,2,0,0,1,14,6ZM26,28a2,2,0,1,1,2-2A2,2,0,0,1,26,28Z\"/>",
+    "add-comment": "<path d=\"M17.74,30,16,29l4-7h6a2,2,0,0,0,2-2V8a2,2,0,0,0-2-2H6A2,2,0,0,0,4,8V20a2,2,0,0,0,2,2h9v2H6a4,4,0,0,1-4-4V8A4,4,0,0,1,6,4H26a4,4,0,0,1,4,4V20a4,4,0,0,1-4,4H21.16Z\"/><path d=\"M17 9 15 9 15 13 11 13 11 15 15 15 15 19 17 19 17 15 21 15 21 13 17 13 17 9z\"/>",
+    "download": "<path d=\"M26,24v4H6V24H4v4H4a2,2,0,0,0,2,2H26a2,2,0,0,0,2-2h0V24Z\"/><path d=\"M26 14 24.59 12.59 17 20.17 17 2 15 2 15 20.17 7.41 12.59 6 14 16 24 26 14z\"/>",
+    "information--filled": "<path fill=\"none\" d=\"M16,8a1.5,1.5,0,1,1-1.5,1.5A1.5,1.5,0,0,1,16,8Zm4,13.875H17.125v-8H13v2.25h1.875v5.75H12v2.25h8Z\" data-icon-path=\"inner-path\"/><path d=\"M16,2A14,14,0,1,0,30,16,14,14,0,0,0,16,2Zm0,6a1.5,1.5,0,1,1-1.5,1.5A1.5,1.5,0,0,1,16,8Zm4,16.125H12v-2.25h2.875v-5.75H13v-2.25h4.125v8H20Z\"/>",
+    "warning--filled": "<path d=\"M16,2C8.3,2,2,8.3,2,16s6.3,14,14,14s14-6.3,14-14C30,8.3,23.7,2,16,2z M14.9,8h2.2v11h-2.2V8z M16,25 c-0.8,0-1.5-0.7-1.5-1.5S15.2,22,16,22c0.8,0,1.5,0.7,1.5,1.5S16.8,25,16,25z\"/><path fill=\"none\" d=\"M17.5,23.5c0,0.8-0.7,1.5-1.5,1.5c-0.8,0-1.5-0.7-1.5-1.5S15.2,22,16,22 C16.8,22,17.5,22.7,17.5,23.5z M17.1,8h-2.2v11h2.2V8z\" data-icon-path=\"inner-path\" opacity=\"0\"/>",
+    "error--filled": "<path fill=\"none\" d=\"M14.9 7.2H17.1V24.799H14.9z\" data-icon-path=\"inner-path\" transform=\"rotate(-45 16 16)\"/><path d=\"M16,2A13.914,13.914,0,0,0,2,16,13.914,13.914,0,0,0,16,30,13.914,13.914,0,0,0,30,16,13.914,13.914,0,0,0,16,2Zm5.4449,21L9,10.5557,10.5557,9,23,21.4448Z\"/>",
+    "checkmark--filled": "<path d=\"M16,2A14,14,0,1,0,30,16,14,14,0,0,0,16,2ZM14,21.5908l-5-5L10.5906,15,14,18.4092,21.41,11l1.5957,1.5859Z\"/><path fill=\"none\" d=\"M14 21.591 9 16.591 10.591 15 14 18.409 21.41 11 23.005 12.585 14 21.591z\" data-icon-path=\"inner-path\"/>",
+    "copy": "<path d=\"M28,10V28H10V10H28m0-2H10a2,2,0,0,0-2,2V28a2,2,0,0,0,2,2H28a2,2,0,0,0,2-2V10a2,2,0,0,0-2-2Z\"/><path d=\"M4,18H2V4A2,2,0,0,1,4,2H18V4H4Z\"/>",
+    "events": "<path d=\"M26,14H24v2h2a3.0033,3.0033,0,0,1,3,3v4h2V19A5.0058,5.0058,0,0,0,26,14Z\"/><path d=\"M24,4a3,3,0,1,1-3,3,3,3,0,0,1,3-3m0-2a5,5,0,1,0,5,5A5,5,0,0,0,24,2Z\"/><path d=\"M23,30H21V28a3.0033,3.0033,0,0,0-3-3H14a3.0033,3.0033,0,0,0-3,3v2H9V28a5.0059,5.0059,0,0,1,5-5h4a5.0059,5.0059,0,0,1,5,5Z\"/><path d=\"M16,13a3,3,0,1,1-3,3,3,3,0,0,1,3-3m0-2a5,5,0,1,0,5,5A5,5,0,0,0,16,11Z\"/><path d=\"M8,14H6a5.0059,5.0059,0,0,0-5,5v4H3V19a3.0033,3.0033,0,0,1,3-3H8Z\"/><path d=\"M8,4A3,3,0,1,1,5,7,3,3,0,0,1,8,4M8,2a5,5,0,1,0,5,5A5,5,0,0,0,8,2Z\"/>",
+    "logout": "<path d=\"M6,30H18a2.0023,2.0023,0,0,0,2-2V25H18v3H6V4H18V7h2V4a2.0023,2.0023,0,0,0-2-2H6A2.0023,2.0023,0,0,0,4,4V28A2.0023,2.0023,0,0,0,6,30Z\"/><path d=\"M20.586 20.586 24.172 17 10 17 10 15 24.172 15 20.586 11.414 22 10 28 16 22 22 20.586 20.586z\"/>",
+    "login": "<path d=\"M26,30H14a2,2,0,0,1-2-2V25h2v3H26V4H14V7H12V4a2,2,0,0,1,2-2H26a2,2,0,0,1,2,2V28A2,2,0,0,1,26,30Z\"/><path d=\"M14.59 20.59 18.17 17 4 17 4 15 18.17 15 14.59 11.41 16 10 22 16 16 22 14.59 20.59z\"/>",
+    "renew": "<path d=\"M12,10H6.78A11,11,0,0,1,27,16h2A13,13,0,0,0,6,7.68V4H4v8h8Z\"/><path d=\"M20,22h5.22A11,11,0,0,1,5,16H3a13,13,0,0,0,23,8.32V28h2V20H20Z\"/>",
+    "machine-learning-model": "<path stroke-width=\"0\" d=\"m27,19c1.6543,0,3-1.3457,3-3s-1.3457-3-3-3c-1.302,0-2.4016.8384-2.8157,2h-5.7703l7.3008-7.3008c.3911.1875.8235.3008,1.2852.3008,1.6543,0,3-1.3457,3-3s-1.3457-3-3-3-3,1.3457-3,3c0,.4619.1135.894.3005,1.2852l-8.3005,8.3008v-6.5859c0-1.1025.897-2,2-2h2v-2h-2c-1.2002,0-2.2661.5425-3,1.3823-.7339-.8398-1.7998-1.3823-3-1.3823h-1c-4.9624,0-9,4.0371-9,9v6c0,4.9629,4.0376,9,9,9h1c1.2002,0,2.2661-.5425,3-1.3823.7339.8398,1.7998,1.3823,3,1.3823h2v-2h-2c-1.103,0-2-.8975-2-2v-6.5859l8.3005,8.3008c-.187.3911-.3005.8232-.3005,1.2852,0,1.6543,1.3457,3,3,3s3-1.3457,3-3-1.3457-3-3-3c-.4617,0-.894.1133-1.2852.3008l-7.3008-7.3008h5.7703c.4141,1.1616,1.5137,2,2.8157,2Zm0-4c.5513,0,1,.4482,1,1s-.4487,1-1,1-1-.4482-1-1,.4487-1,1-1Zm0-11c.5515,0,1,.4487,1,1s-.4485,1-1,1-1-.4487-1-1,.4485-1,1-1Zm-13,8h-2v2h2v4h-2c-1.6543,0-3,1.3457-3,3v2h2v-2c0-.5518.4487-1,1-1h2v4c0,1.1025-.897,2-2,2h-1c-3.5195,0-6.4324-2.6133-6.9202-6h1.9202v-2h-2v-4h3c1.6543,0,3-1.3457,3-3v-2h-2v2c0,.5518-.4487,1-1,1h-2.9202c.4878-3.3867,3.4006-6,6.9202-6h1c1.103,0,2,.8975,2,2v4Zm14,15c0,.5513-.4485,1-1,1s-1-.4487-1-1,.4485-1,1-1,1,.4487,1,1Z\"/>"
   };
 
   function el(tag, attrs, kids) {
@@ -36,54 +40,58 @@
   }
 
   function icon(name, size, label) {
-    var ns = "http://www.w3.org/2000/svg";
-    var s = document.createElementNS(ns, "svg");
-    s.setAttribute("class", "ir-icon"); s.setAttribute("width", size || 16); s.setAttribute("height", size || 16);
-    s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("fill", name === "stop" ? "currentColor" : "none");
-    s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "1.7");
-    s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round");
+    var s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    s.setAttribute("class", "cds--icon");
+    s.setAttribute("width", size || 16); s.setAttribute("height", size || 16);
+    s.setAttribute("viewBox", "0 0 32 32"); s.setAttribute("fill", "currentColor"); s.setAttribute("focusable", "false");
     if (label) { s.setAttribute("role", "img"); s.setAttribute("aria-label", label); } else s.setAttribute("aria-hidden", "true");
-    (PATHS[name] || []).forEach(function (d) { var p = document.createElementNS(ns, "path"); p.setAttribute("d", d); s.appendChild(p); });
+    s.innerHTML = ICONS[name] || "";
     return s;
   }
 
+  // Carbon button: text on the left, icon on the right. kind: primary, secondary, tertiary, ghost, danger.
   function button(label, opts) {
     opts = opts || {};
-    var b = el("button", { type: "button", class: "ir-btn ir-btn--" + (opts.variant || "glass") + (opts.size === "sm" ? " ir-btn--sm" : ""), onclick: opts.onclick, disabled: opts.disabled });
-    if (opts.icon) b.appendChild(icon(opts.icon, 14));
-    b.appendChild(document.createTextNode(label));
+    var cls = "cds--btn cds--btn--" + (opts.kind || "secondary") + (opts.size ? " cds--btn--" + opts.size : "") + (opts.cls ? " " + opts.cls : "");
+    var b = el("button", { type: "button", class: cls, id: opts.id, onclick: opts.onclick, disabled: opts.disabled }, [el("span", { text: label })]);
+    if (opts.icon) b.appendChild(icon(opts.icon, 16));
     return b;
   }
 
-  function presenceDot(online) {
-    return el("span", { class: "ir-dot " + (online ? "ir-dot--online" : "ir-dot--offline"), role: "img", "aria-label": online ? "Online" : "Offline" });
+  function iconButton(name, label, opts) {
+    opts = opts || {};
+    return el("button", { type: "button", class: "cds--btn cds--btn--" + (opts.kind || "ghost") + " cds--btn--icon-only" + (opts.size ? " cds--btn--" + opts.size : ""),
+      "aria-label": label, title: label, onclick: opts.onclick }, [icon(name, 16)]);
   }
 
-  function signalBars(latency, online, measuring) {
-    var level = !online ? "off" : (latency == null || measuring) ? "measuring" : latency < 40 ? 3 : latency < 120 ? 2 : 1;
-    var label = !online ? "Offline" : latency == null ? "Measuring latency…" : "Latency: " + Math.round(latency) + " ms";
-    return el("span", { class: "ir-signal ir-signal--" + level, role: "img", "aria-label": label, title: label }, [el("i"), el("i"), el("i")]);
+  function statusShape(kind, text) {
+    return el("span", { class: "cds--status cds--status--" + kind, title: text }, [el("span", { class: "cds--status__shape" }), el("span", { class: "cds--visually-hidden", text: text })]);
   }
 
-  function notice(text, tone) {
+  function tag(text, color) { return el("span", { class: "cds--tag cds--tag--sm" + (color ? " cds--tag--" + color : ""), text: text }); }
+
+  function notification(text, tone, title) {
     tone = tone || "info";
-    return el("div", { class: "ir-glass ir-glass--strong ir-shape--capsule ir-notice ir-notice--" + tone, role: tone === "warning" ? "alert" : "note" },
-      [icon(tone === "warning" ? "shield-alert" : "shield-lock", 14), el("span", { class: "ir-notice__text", text: text })]);
-  }
-
-  function progressCard(name, sizeText, progress) {
-    var inFlight = typeof progress === "number" && progress < 1;
-    var pct = Math.round((progress || 0) * 100);
-    return el("div", { class: "ir-file" }, [
-      el("div", { class: "ir-file__glyph" }, [icon("layers", 18)]),
-      el("div", { class: "ir-file__name", title: name, text: name }),
-      el("div", { class: "ir-file__size", text: inFlight ? pct + "% · " + sizeText : sizeText }),
-      inFlight ? el("div", { class: "ir-file__track", role: "progressbar", "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": pct, "aria-label": name },
-        [el("div", { class: "ir-file__fill", style: "width:" + pct + "%" })]) : null
+    var glyph = { info: "information--filled", warning: "warning--filled", error: "error--filled", success: "checkmark--filled" }[tone];
+    return el("div", { class: "cds--inline-notification cds--inline-notification--" + tone, role: tone === "error" || tone === "warning" ? "alert" : "status" }, [
+      icon(glyph, 20),
+      el("div", { class: "cds--inline-notification__text" }, [title ? el("span", { class: "cds--inline-notification__title", text: title }) : null, el("span", { text: text })])
     ]);
   }
 
-  // ---------------------------------------------------------------- theme
+  function progressBar(label, valueText, progress) {
+    var known = typeof progress === "number";
+    var pct = Math.round((progress || 0) * 100);
+    return el("div", { class: "cds--progress-bar" + (known ? "" : " cds--progress-bar--indeterminate") }, [
+      el("div", { class: "cds--progress-bar__label" }, [el("span", { text: label }), el("span", { text: valueText })]),
+      el("div", { class: "cds--progress-bar__track", role: "progressbar", "aria-label": label, "aria-valuemin": 0, "aria-valuemax": 100, "aria-valuenow": known ? pct : null },
+        [el("span", { class: "cds--progress-bar__bar", style: "width:" + (known ? pct : 30) + "%" })])
+    ]);
+  }
+
+  function aiLabel() { return el("span", { class: "cds--ai-label", title: "Written by a language model", text: "AI" }); }
+
+  // ---------------------------------------------------------------- theme: Carbon white (light) and g100 (dark)
   function applyTheme() {
     var dark = matchMedia("(prefers-color-scheme: dark)").matches;
     var hc = matchMedia("(prefers-contrast: more)").matches;
@@ -100,7 +108,7 @@
   var status = null;
   var chat = loadChat(); // [{role, content, meta?, kind?}]
   var busy = false, controller = null, live = null;
-  var sheet = null; // {kind, id}
+  var sheet = null; // {kind, id, opener}
 
   function loadChat() { try { return JSON.parse(localStorage.getItem("soh-chat") || "[]"); } catch (e) { return []; } }
   function saveChat() { try { localStorage.setItem("soh-chat", JSON.stringify(chat.slice(-200))); } catch (e) { } }
@@ -117,6 +125,7 @@
 
   function gb(x) { return (x || 0) < 10 ? (Math.round(x * 10) / 10) + " GB" : Math.round(x) + " GB"; }
   function layersText(d) { return d.layers ? "layers " + d.layers[0] + "–" + (d.layers[1] - 1) : ""; }
+  function plural(n, one, many) { return n + " " + (n === 1 ? one : many); }
 
   // ---------------------------------------------------------------- polling
   function poll() {
@@ -134,12 +143,57 @@
   // ---------------------------------------------------------------- render
   function render() {
     if (!status) return;
+    renderRoom();
     renderSidebar();
     renderTitle();
     renderThread();
     if (sheet) renderSheet();
   }
 
+  // ---- room panel (top of the side nav)
+  var roomKey = "";
+  function renderRoom() {
+    var r = status.room, here = status.here !== false;
+    var key = JSON.stringify([r, here]);
+    if (key === roomKey) return;
+    roomKey = key;
+    var box = $("room");
+    var head = el("div", { class: "cds--side-nav__heading" }, [el("span", { text: "Room" }),
+      r ? tag(r.role === "host" ? "Host" : "Member", r.role === "host" ? "blue" : "green") : null]);
+    var kids = [head];
+    if (!r) {
+      kids.push(el("p", { class: "room__text", text: here ?
+        "Make a room to run a model across your devices, or join a room with its 6-character code." :
+        "This device is not in a room. Open SwarmofHope on the device itself to create or join one." }));
+      if (here) kids.push(el("div", { class: "room__actions" }, [
+        button("Create Room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
+        button("Join Room…", { kind: "tertiary", size: "md", icon: "login", id: "join-room", cls: "closes-side", onclick: function () { openSheet("join"); } })
+      ]));
+    } else if (r.role === "host") {
+      var n = (r.members || []).length;
+      kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", "aria-label": "Room code " + r.code.split("").join(" "), text: r.code })]));
+      kids.push(el("p", { class: "room__text", text: n ? plural(n, "device", "devices") + " joined: " + r.members.join(", ") + "." :
+        "No device has joined yet. On another device, pick Join Room and type this code." }));
+      if (here) kids.push(el("div", { class: "room__actions" }, [
+        button("Copy Code", { kind: "secondary", size: "md", icon: "copy", onclick: function () { copy(r.code, this); } }),
+        button("Room Details…", { kind: "ghost", size: "md", icon: "events", cls: "closes-side", onclick: function () { openSheet("room"); } }),
+        button("Leave Room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })
+      ]));
+    } else {
+      kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]));
+      kids.push(el("span", { class: "cds--status " + (r.connected ? "cds--status--online" : "cds--status--warning") }, [el("span", { class: "cds--status__shape" }),
+        el("span", { text: r.connected ? "Connected to " + (r.host_name || "the host") : "Looking for the host of this room…" })]));
+      kids.push(el("p", { class: "room__text", text: r.lent_to ? "This device lends its memory to " + r.lent_to + ". When you use this app yourself, this device comes first." :
+        "This device lends its memory to the host. When you use this app yourself, this device comes first." }));
+      if (here) kids.push(el("div", { class: "room__actions" }, [button("Leave Room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })]));
+    }
+    box.replaceChildren.apply(box, kids);
+  }
+
+  function createRoom() { api("/api/room/create", {}).then(poll1).catch(alertErr); }
+  function leaveRoom() { api("/api/room/leave", {}).then(poll1).catch(alertErr); }
+
+  // ---- devices
   function deviceRow(d) {
     var online = d.state === "online" || d.state === "suspect";
     var inChain = status.chain.indexOf(d.id) >= 0;
@@ -147,65 +201,65 @@
     if (d.layers) sub += " · " + layersText(d);
     else if (!d.enabled) sub += " · not lending";
     var loading = d.load_state === "loading" && d.layers;
-    var end = el("span", { class: "row__end" }, [
-      d.kind === "local" ? null : el("span", { class: "ir-row__latency", text: d.latency_ms == null ? "" : Math.round(d.latency_ms) + " ms" }),
-      d.kind === "local" ? null : signalBars(d.latency_ms, online, d.state === "suspect")
-    ]);
-    var text = el("span", { class: "ir-row__text" }, [
-      el("span", { class: "ir-row__title", text: d.name }),
+    var stateText = { online: "Online", suspect: "Not answering", offline: "Offline", connecting: "Connecting" }[d.state] || d.state;
+    var shape = d.state === "online" ? "online" : d.state === "offline" ? "offline" : "warning";
+    var text = el("span", { class: "row__text" }, [
+      el("span", { class: "row__title", text: d.name }),
       el("span", { class: "row__sub", text: sub }),
       loading ? el("span", { class: "row__track", role: "progressbar", "aria-label": "Loading layers", "aria-valuenow": Math.round(d.load_progress * 100) },
-        [el("span", { class: "row__fill", style: "display:block;width:" + Math.round(d.load_progress * 100) + "%" })]) : null
+        [el("span", { class: "row__fill", style: "width:" + Math.round(d.load_progress * 100) + "%" })]) : null
     ]);
+    var end = d.kind === "local" || !online || d.latency_ms == null ? null : el("span", { class: "row__end", title: "Latency", text: Math.round(d.latency_ms) + " ms" });
     return el("button", {
-      type: "button", class: "ir-row" + (d.enabled ? "" : " row__off"), "aria-current": inChain ? "true" : null,
+      type: "button", class: "cds--side-nav__link" + (d.enabled ? "" : " row__off"), "aria-current": inChain ? "true" : null,
       onclick: function () { openSheet("device", d.id); }
-    }, [presenceDot(online), text, end]);
+    }, [statusShape(shape, stateText), text, end]);
   }
 
   function renderSidebar() {
     var box = $("devices");
     var local = status.devices.filter(function (d) { return d.kind === "local"; });
     var remote = status.devices.filter(function (d) { return d.kind !== "local"; });
-    var kids = [
-      el("div", { class: "ir-section" }, [el("div", { class: "ir-section__label", text: "This device" })].concat(local.map(deviceRow))),
-      el("div", { class: "ir-section" }, [el("div", { class: "ir-section__label", text: "Swarm" })].concat(
-        remote.length ? remote.map(deviceRow) : [el("div", { class: "empty-side", text: "Looking for devices on this network…" })]))
-    ];
+    var r = status.room;
+    var waiting = !r ? "Not in a room. This device runs models alone." : r.role === "host" ? "Waiting for devices to join this room…" : "This device works for the host of the room.";
+    var kids = [el("div", { class: "cds--side-nav__heading", text: "This device" })].concat(local.map(deviceRow))
+      .concat([el("div", { class: "cds--side-nav__heading", text: "Swarm" })])
+      .concat(remote.length ? remote.map(deviceRow) : [el("div", { class: "empty-side", text: waiting })]);
     box.replaceChildren.apply(box, kids);
     var link = (status.join.links || [])[0];
-    var jl = $("join-link");
-    jl.textContent = link || "No network address";
+    $("join-link").textContent = link || "No network address";
     if (link && !$("copy-join")) {
-      $("identity").appendChild(el("button", { type: "button", class: "copy-link", id: "copy-join", text: "Copy Link", onclick: function () { copy(link, this); } }));
+      var b = button("Copy Link", { kind: "ghost", size: "sm", icon: "copy", id: "copy-join", onclick: function () { copy((status.join.links || [])[0], this); } });
+      $("identity").appendChild(b);
     }
   }
 
-  function chainDevices() {
-    return status.chain.map(function (id) { return status.devices.filter(function (d) { return d.id === id; })[0]; }).filter(Boolean);
+  function chainOrPlanned() {
+    return status.devices.filter(function (d) { return d.layers; }).sort(function (a, b) { return a.layers[0] - b.layers[0]; });
   }
 
   function renderTitle() {
     var m = status.model;
     $("title").textContent = m ? m.name : "SwarmofHope";
     var sub = $("subtitle");
-    sub.classList.toggle("ir-window__subtitle--typing", busy || status.plan_state === "loading");
-    if (busy) sub.textContent = "Answering…";
-    else if (status.plan_state === "loading") sub.textContent = "Sharing out the layers…";
+    sub.classList.toggle("bar__subtitle--busy", busy || status.plan_state === "loading");
+    if (busy) sub.textContent = "Answering";
+    else if (status.plan_state === "loading") sub.textContent = "Sharing out the layers";
     else if (!m) sub.textContent = "No model yet";
     else {
       var on = status.devices.filter(function (d) { return d.enabled && d.state === "online"; }).length;
-      var parts = [m.layers + " layers", on + (on === 1 ? " device" : " devices")];
+      var parts = [m.layers + " layers", plural(on, "device", "devices")];
+      if (status.room) parts.push("room " + status.room.code);
       if (status.stats.tokens_per_s) parts.push(status.stats.tokens_per_s.toFixed(1) + " tokens/s");
       sub.textContent = parts.join(" · ");
     }
-    $("send").disabled = !busy && (!$("field").value.trim() || !m);
+    setSendButton();
   }
 
   // ---------------------------------------------------------------- thread
   var threadKey = "";
   function renderThread() {
-    var key = JSON.stringify([chat.length, status.model && status.model.id, status.plan_state, status.plan_error,
+    var key = JSON.stringify([chat.length, status.model && status.model.id, status.plan_state, status.plan_error, status.room && status.room.role,
       status.devices.map(function (d) { return [d.load_progress, d.load_state]; }), busy, status.model_error]);
     if (key === threadKey && !live) return;
     threadKey = key;
@@ -214,75 +268,79 @@
     var inner = el("div", { class: "thread__inner" });
     if (!chat.length) inner.appendChild(emptyState());
     var prev = null;
-    chat.forEach(function (msg, i) {
-      if (msg === live && !msg.content && !msg.failed) return; // the typing dots stand in for it
-      if (msg.kind === "notice") { inner.appendChild(el("div", { class: "notice-row" }, [notice(msg.content, msg.tone)])); prev = null; return; }
-      var from = msg.role === "user" ? "me" : "them";
-      var next = chat[i + 1];
-      var sameNext = next && next.kind !== "notice" && (next.role === "user") === (msg.role === "user");
-      var samePrev = prev === from;
-      var group = samePrev && sameNext ? "middle" : samePrev ? "last" : sameNext ? "first" : "single";
-      inner.appendChild(bubble(msg, from, group, !samePrev && i > 0));
+    chat.forEach(function (msg) {
+      if (msg === live && !msg.content && !msg.failed) return; // the loading dots stand in for it
+      if (msg.kind === "notice") { inner.appendChild(notification(msg.content, msg.tone)); prev = null; return; }
+      var from = msg.role === "user" ? "user" : "ai";
+      inner.appendChild(message(msg, from, prev !== from));
       prev = from;
     });
     if (busy && live && !live.content) {
-      inner.appendChild(el("div", { class: "ir-msg ir-msg--them ir-msg--gap" }, [el("div", { class: "ir-typing", role: "status", "aria-label": "The swarm is answering" }, [el("span"), el("span"), el("span")])]));
+      inner.appendChild(el("div", { class: "msg msg--ai" }, [prev === "ai" ? null : aiHead(),
+        el("div", { class: "cds--inline-loading", role: "status" }, [el("span", { class: "cds--inline-loading__dots", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]), el("span", { text: "The swarm is answering" })])]));
     }
     t.replaceChildren(inner);
     if (nearBottom || busy) t.scrollTop = t.scrollHeight;
   }
 
-  function bubble(msg, from, group, spaced) {
+  function aiHead() {
+    return el("div", { class: "msg__head" }, [el("span", { class: "msg__avatar" }, [icon("flow", 16)]), el("span", { text: "SwarmofHope" }), aiLabel()]);
+  }
+
+  function message(msg, from, first) {
     var meta = null;
     if (msg.meta || msg.failed) {
-      meta = el("div", { class: "ir-meta" + (msg.failed ? " ir-meta--failed" : "") }, [
-        msg.failed ? icon("alert", 12, "Not sent") : null,
+      meta = el("div", { class: "msg__meta" + (msg.failed ? " msg__meta--failed" : "") }, [
+        msg.failed ? icon("error--filled", 16) : null,
         el("span", { text: msg.failed ? "Not answered. " + msg.failed : msg.meta })
       ]);
     }
-    var cls = "ir-bubble" + (from === "me" ? " ir-prism" : "") + (msg.arriving ? " ir-bubble--arrive" : "");
+    var arrive = msg.arriving ? " msg--arrive" : "";
     msg.arriving = false;
-    return el("div", { class: "ir-msg ir-msg--" + from + " ir-msg--" + group + (spaced ? " ir-msg--gap" : "") }, [
-      el("div", { class: cls }, [el("div", { class: "ir-bubble__body", text: msg.content || (msg === live ? "…" : "") })]),
-      meta
-    ]);
+    if (from === "user") return el("div", { class: "msg msg--user" + arrive }, [el("div", { class: "msg__bubble", text: msg.content }), meta]);
+    return el("div", { class: "msg msg--ai" + arrive }, [first ? aiHead() : null,
+      el("div", { class: "msg__body", text: msg.content || (msg === live ? "…" : "") }), meta]);
   }
 
   function emptyState() {
-    var m = status.model;
-    var box = el("div", { class: "empty" }, [el("img", { src: "/static/icons/iris-mark.svg", width: 56, height: 56, alt: "" })]);
+    var m = status.model, r = status.room;
+    var box = el("div", { class: "empty" });
     if (!m) {
+      box.appendChild(el("p", { class: "empty__eyebrow", text: "SwarmofHope" }));
       box.appendChild(el("h1", { class: "empty__title", text: "Add a model" }));
-      box.appendChild(el("p", { class: "empty__text", text: status.model_error || "Pick a model to download. The swarm shares it out to every device, so each device holds only a part." }));
-      box.appendChild(button("Choose a Model…", { variant: "primary", onclick: function () { openSheet("models"); } }));
+      box.appendChild(el("p", { class: "empty__text", text: status.model_error ||
+        "Pick a model to download. It runs on this device. Make a room and other devices can join it, so each device holds only a part of the model." }));
+      box.appendChild(button("Choose a Model…", { kind: "primary", icon: "machine-learning-model", onclick: function () { openSheet("models"); } }));
       return box;
     }
     if (status.plan_state === "loading") {
+      box.appendChild(el("p", { class: "empty__eyebrow", text: m.name }));
       box.appendChild(el("h1", { class: "empty__title", text: "Sharing out the model" }));
       box.appendChild(el("p", { class: "empty__text", text: "Each device gets its layers. Devices that do not have the model get only their part from this device." }));
       var list = el("div", { class: "load-list" });
       chainOrPlanned().forEach(function (d) {
-        list.appendChild(progressCard(d.name + (d.layers ? " · " + layersText(d) : ""), d.fetched_mb ? Math.round(d.fetched_mb) + " MB received" : "loading", d.load_state === "ready" ? 1 : d.load_progress));
+        var ready = d.load_state === "ready";
+        list.appendChild(progressBar(d.name + (d.layers ? " · " + layersText(d) : ""),
+          ready ? "Ready" : d.fetched_mb ? Math.round(d.fetched_mb) + " MB received" : "Loading", ready ? 1 : d.load_progress));
       });
       box.appendChild(list);
       return box;
     }
     var on = status.devices.filter(function (d) { return d.enabled && d.state === "online"; }).length;
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m.name }));
     box.appendChild(el("h1", { class: "empty__title", text: "Ask the swarm" }));
     box.appendChild(el("p", { class: "empty__text", text: (status.plan_state === "error" ? status.plan_error + " " : "") +
-      m.name + " runs across " + on + (on === 1 ? " device" : " devices") + " on this network. Each device holds a part of the model." }));
-    box.appendChild(notice("Questions and answers stay on this network. Devices in the swarm can read the work they do."));
+      (on > 1 ? m.name + " runs across " + on + " devices. Each device holds a part of the model." :
+        r && r.role === "host" ? m.name + " runs on this device. When devices join room " + r.code + ", the model is shared out to them." :
+        m.name + " runs on this device. Make a room to share it with other devices.") }));
+    box.appendChild(notification("Questions and answers stay on this network. Devices in the swarm can read the work they do."));
     return box;
-  }
-
-  function chainOrPlanned() {
-    return status.devices.filter(function (d) { return d.layers; }).sort(function (a, b) { return a.layers[0] - b.layers[0]; });
   }
 
   // ---------------------------------------------------------------- chat
   function send(text) {
     if (busy || !text.trim() || !status || !status.model) return;
-    chat.push({ role: "user", content: text, arriving: false });
+    chat.push({ role: "user", content: text, arriving: true });
     live = { role: "assistant", content: "", arriving: true };
     chat.push(live);
     busy = true;
@@ -292,7 +350,6 @@
     var history = chat.filter(function (m) { return m.kind !== "notice" && m !== live && !m.failed; })
       .map(function (m) { return { role: m.role, content: m.content }; }).slice(-12);
     controller = new AbortController();
-    var started = Date.now();
     fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, signal: controller.signal,
       body: JSON.stringify({ messages: history, max_tokens: 768, temperature: 0.7, stream: true }) })
       .then(function (r) {
@@ -325,18 +382,17 @@
     if (!live) return;
     if (e.type === "token") {
       live.content += e.text;
-      live.hops = e.hops;
       renderThreadLive();
     } else if (e.type === "plan") {
       threadKey = "";
     } else if (e.type === "heal") {
       var idx = chat.indexOf(live);
-      chat.splice(idx, 0, { kind: "notice", tone: "info", content: e.device + " stopped answering. The swarm moved its layers to the devices that are left and went on from where it was." });
+      chat.splice(idx, 0, { kind: "notice", tone: "warning", content: e.device + " stopped answering. The swarm moved its layers to the devices that are left and went on from where it was." });
       threadKey = ""; render();
     } else if (e.type === "done") {
       var parts = [];
       if (e.tokens_per_s) parts.push(e.tokens_per_s.toFixed(1) + " tokens/s");
-      parts.push(e.devices.length + (e.devices.length === 1 ? " device" : " devices"));
+      parts.push(plural(e.devices.length, "device", "devices"));
       if (e.heals) parts.push("recovered automatically");
       live.meta = parts.join(" · ");
       live.content = e.text;
@@ -349,9 +405,9 @@
 
   function renderThreadLive() {
     var t = $("thread");
-    var bodies = t.querySelectorAll(".ir-msg--them .ir-bubble__body");
+    var bodies = t.querySelectorAll(".msg--ai .msg__body");
     var last = bodies[bodies.length - 1];
-    if (last && live.content && !t.querySelector(".ir-typing")) {
+    if (last && live.content && !t.querySelector(".cds--inline-loading")) {
       last.textContent = live.content;
       t.scrollTop = t.scrollHeight;
     } else { threadKey = ""; renderThread(); }
@@ -359,40 +415,56 @@
 
   function setSendButton() {
     var b = $("send");
-    b.replaceChildren(icon(busy ? "stop" : "arrow-up", 16));
-    b.setAttribute("aria-label", busy ? "Stop" : "Send");
-    b.title = busy ? "Stop" : "Send";
+    var want = busy ? "stop" : "send";
+    if (b.getAttribute("data-icon") !== want) {
+      b.replaceChildren(icon(busy ? "stop--filled" : "send", 16));
+      b.setAttribute("data-icon", want);
+      b.setAttribute("aria-label", busy ? "Stop" : "Send");
+      b.title = busy ? "Stop" : "Send";
+    }
     b.disabled = !busy && (!$("field").value.trim() || !(status && status.model));
   }
 
+  // The field grows with the text up to 120px, then scrolls. It shows no scroll bar before that.
   function autosize() {
     var f = $("field");
     f.style.height = "auto";
-    f.style.height = Math.min(f.scrollHeight, 120) + "px";
+    var h = f.scrollHeight;
+    f.style.height = Math.min(h, 120) + "px";
+    f.classList.toggle("is-scrolling", h > 120);
   }
 
-  // ---------------------------------------------------------------- sheets
+  // ---------------------------------------------------------------- dialogs
   function openSheet(kind, id) {
-    sheet = { kind: kind, id: id, key: "" };
+    sheet = { kind: kind, id: id, opener: document.activeElement };
     $("sheet-layer").hidden = false;
     renderSheet(true);
-    var first = $("sheet-body").querySelector("input, button");
-    if (first && kind !== "device") first.focus();
+    var first = $("sheet-body").querySelector("input") || (kind === "device" ? null : $("sheet-body").querySelector("button"));
+    (first || $("sheet-layer").querySelector("[data-close]")).focus();
   }
-  function closeSheet() { sheet = null; $("sheet-layer").hidden = true; }
+  function closeSheet() {
+    if (!sheet) return;
+    var opener = sheet.opener;
+    sheet = null; $("sheet-layer").hidden = true;
+    if (opener && opener.isConnected && opener.focus) opener.focus();
+  }
 
   function renderSheet(force) {
     var body = $("sheet-body");
+    if (!force && sheet.fixed) return; // dialogs that hold typed text draw once
     if (!force && body.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // do not redraw under typing
-    var fn = { device: deviceSheet, add: addSheet, models: modelsSheet, map: mapSheet }[sheet.kind];
+    var fn = { device: deviceSheet, add: addSheet, models: modelsSheet, map: mapSheet, join: joinSheet, room: roomSheet }[sheet.kind];
     var r = fn();
     if (!r) { closeSheet(); return; }
+    sheet.fixed = !!r.fixed;
+    $("sheet-label").textContent = r.label || "SwarmofHope";
     $("sheet-title").textContent = r.title;
     body.replaceChildren.apply(body, r.kids);
   }
 
   function copy(text, btn) {
-    var done = function () { if (btn) { var t = btn.textContent; btn.textContent = "Copied"; setTimeout(function () { btn.textContent = t; }, 1200); } };
+    var span = btn && btn.querySelector("span");
+    var done = function () { if (span) { var t = span.textContent; span.textContent = "Copied"; setTimeout(function () { span.textContent = t; }, 1200); } };
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done);
     else {
       var a = el("textarea", { style: "position:fixed;opacity:0" }); a.value = text; document.body.appendChild(a); a.select();
@@ -400,88 +472,145 @@
     }
   }
 
+  function snippet(text) {
+    return el("div", { class: "cds--snippet" }, [el("code", { class: "cds--snippet__text", text: text }),
+      iconButton("copy", "Copy", { size: "md", onclick: function () { copy(text, null); this.setAttribute("title", "Copied"); } })]);
+  }
+
+  function group(kids) { return el("div", { class: "group" }, kids); }
+
   function deviceSheet() {
     var d = status.devices.filter(function (x) { return x.id === sheet.id; })[0];
     if (!d) return null;
     var online = d.state === "online" || d.state === "suspect";
     var facts = el("dl", { class: "facts" }, [
       el("dt", { text: "Status" }), el("dd", { text: { online: "Online", suspect: "Not answering…", offline: "Offline", connecting: "Connecting…" }[d.state] || d.state }),
-      el("dt", { text: "Address" }), el("dd", { class: "item__mono", text: d.address }),
+      el("dt", { text: "Address" }), el("dd", { class: "mono", text: d.address }),
       el("dt", { text: "System" }), el("dd", { text: (d.platform || "Unknown") + (d.cpus ? " · " + d.cpus + " CPUs" : "") }),
       el("dt", { text: "Memory free" }), el("dd", { text: gb(d.mem_free_gb) + (d.mem_total_gb ? " of " + gb(d.mem_total_gb) : "") }),
       el("dt", { text: "Holds" }), el("dd", { text: d.layers ? layersText(d) : "nothing yet" }),
-      d.kind === "local" ? null : el("dt", { text: "Latency" }), d.kind === "local" ? null : el("dd", { text: d.latency_ms == null ? "Measuring latency…" : Math.round(d.latency_ms) + " ms" }),
+      d.kind === "local" ? null : el("dt", { text: "Latency" }), d.kind === "local" ? null : el("dd", { text: d.latency_ms == null ? "Measuring…" : Math.round(d.latency_ms) + " ms" }),
       el("dt", { text: "Last token" }), el("dd", { text: d.tokens_served ? d.compute_ms + " ms work, " + d.network_ms + " ms network" : "none yet" })
     ]);
     var kids = [facts];
-    if (d.load_error) kids.push(el("p", { class: "error", text: d.load_error }));
-    if (d.error && !online) kids.push(el("p", { class: "error", text: d.error }));
+    if (d.load_error) kids.push(notification(d.load_error, "error"));
+    if (d.error && !online) kids.push(notification(d.error, "error"));
     kids.push(el("div", { class: "actions" }, [
-      button(d.enabled ? "Stop Lending" : "Lend This Device", { onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { enabled: !d.enabled }).then(poll1); } }),
-      d.kind === "local" ? null : button("Remove Device", { variant: "plain", onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { remove: true }).then(function () { closeSheet(); poll1(); }); } })
+      button(d.enabled ? "Stop Using This Device" : "Use This Device", { kind: "secondary", size: "md", onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { enabled: !d.enabled }).then(poll1).catch(alertErr); } }),
+      d.kind === "local" ? null : button("Remove Device", { kind: "danger", size: "md", onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { remove: true }).then(function () { closeSheet(); poll1(); }).catch(alertErr); } })
     ]));
     if (d.kind === "local") kids.push(el("p", { text: "This device runs the app. It keeps the model files and sends each word through the swarm." }));
-    return { title: d.name, kids: kids };
+    return { label: d.kind === "local" ? "This device" : "Device in the swarm", title: d.name, kids: kids };
+  }
+
+  function joinSheet() {
+    var input = el("input", { class: "cds--text-input code-input", id: "room-code", placeholder: "K7Q2PM", maxlength: 9, autocomplete: "off",
+      autocapitalize: "characters", autocorrect: "off", spellcheck: "false", "aria-describedby": "room-code-help" });
+    var err = el("p", { class: "cds--form-requirement", id: "room-code-error", hidden: true });
+    var go = button("Join Room", { kind: "primary", size: "md", icon: "login", disabled: true });
+    var clean = function () { return input.value.toUpperCase().replace(/[\s-]/g, ""); };
+    input.addEventListener("input", function () { go.disabled = !/^[A-Z0-9]{6}$/.test(clean()); err.hidden = true; input.removeAttribute("aria-invalid"); });
+    var join = function () {
+      if (go.disabled) return;
+      go.disabled = true;
+      api("/api/room/join", { code: clean() }).then(function () { closeSheet(); poll1(); })
+        .catch(function (e) { err.textContent = e.message; err.hidden = false; input.setAttribute("aria-invalid", "true"); go.disabled = false; });
+    };
+    go.addEventListener("click", join);
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") join(); });
+    return { fixed: true, label: "Room", title: "Join a room", kids: [
+      el("p", { text: "Type the 6-character code that the host device shows. This device then lends its memory to the host. When you use this app yourself, this device comes first." }),
+      el("div", {}, [el("label", { class: "cds--label", for: "room-code", text: "Room code" }), input,
+        el("p", { class: "cds--helper", id: "room-code-help", text: "Letters and numbers. Spaces and dashes are ignored." }), err]),
+      el("div", { class: "actions" }, [go])
+    ] };
+  }
+
+  function roomSheet() {
+    var r = status.room;
+    if (!r || r.role !== "host") return null;
+    var j = status.join;
+    var kids = [
+      el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]),
+      group([el("h3", { text: "Another device with the app" }),
+        el("p", { text: "Open SwarmofHope on it, pick Join Room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
+      group([el("h3", { text: "A computer with only the worker" }),
+        el("p", { text: "Run this command on the computer. It finds this room on the network." }), snippet(j.room_worker || "")]),
+      group([el("h3", { text: "Joined" }),
+        (r.members || []).length ? el("div", { class: "list" }, r.members.map(function (n) { return el("div", { class: "item" }, [statusShape("online", "Online"), el("span", { class: "item__title", text: n })]); }))
+          : el("p", { text: "No device has joined yet." })])
+    ];
+    return { label: "Room", title: "Room " + r.code, kids: kids };
   }
 
   function addSheet() {
-    var input = el("input", { class: "field", id: "add-address", placeholder: "192.168.1.23:7100", autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url", "aria-label": "Device address" });
-    var err = el("p", { class: "error", hidden: true });
+    var r = status.room, here = status.here !== false;
+    var kids = [];
+    if (r && r.role === "host") {
+      kids.push(group([el("h3", { text: "Join this room" }),
+        el("p", { text: "On the other device, open SwarmofHope, pick Join Room and type this code:" }),
+        el("p", { class: "room__code", text: r.code }),
+        el("p", { text: "On a computer with only the worker, run:" }), snippet(status.join.room_worker || "")]));
+    } else if (r) {
+      kids.push(notification("This device is in room " + r.code + ". Devices join the room on its host device.", "info"));
+    } else {
+      kids.push(notification("Devices join through a room. Make a room on this device, then type its code on the other devices.", "info", "No room yet"));
+      if (here) kids.push(el("div", { class: "actions" }, [button("Create Room", { kind: "primary", size: "md", icon: "add", onclick: function () { createRoom(); } })]));
+    }
+    var input = el("input", { class: "cds--text-input mono", id: "add-address", placeholder: "192.168.1.23:7100", autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url" });
+    var err = el("p", { class: "cds--form-requirement", hidden: true });
     var add = function () {
       api("/api/devices", { address: input.value.trim() }).then(function () { input.value = ""; closeSheet(); poll1(); })
-        .catch(function (e) { err.textContent = e.message; err.hidden = false; });
+        .catch(function (e) { err.textContent = e.message; err.hidden = false; input.setAttribute("aria-invalid", "true"); });
     };
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") add(); });
-    var cmd = status.join.worker;
-    return { title: "Add Device", kids: [
-      el("p", { text: "Any laptop, desktop or Android phone with SwarmofHope installed can lend its memory. On that device, run:" }),
-      el("code", { class: "code", text: cmd }),
-      el("div", { class: "actions" }, [button("Copy Command", { size: "sm", onclick: function () { copy(cmd, this); } })]),
-      el("p", { text: "Devices on this network usually show up by themselves. If one does not, type its address." }),
-      el("div", { class: "field-row" }, [input, button("Add", { variant: "primary", onclick: add })]), err,
-      el("h3", { text: "Phones and tablets" }),
+    kids.push(group([el("h3", { text: "Add by address" }),
+      el("p", { text: "If a worker does not show up by itself, type its address." }),
+      el("div", {}, [el("label", { class: "cds--label", for: "add-address", text: "Device address" }),
+        el("div", { class: "cds--field-row" }, [input, button("Add", { kind: "primary", size: "md", onclick: add })]), err])]));
+    kids.push(group([el("h3", { text: "Phones and tablets" }),
       el("p", { text: "To use the app on a phone or tablet, open this link on it. It has the group code in it, so share it only with people you trust." }),
-      el("code", { class: "code", text: (status.join.links || [])[0] || "No network address" })
-    ] };
+      snippet((status.join.links || [])[0] || "No network address")]));
+    return { label: "Swarm", title: "Add a device", kids: kids };
   }
 
   function modelsSheet() {
     var kids = [];
     var cur = status.model && status.model.id;
     if (status.models.length) {
-      kids.push(el("h3", { text: "On this device" }));
       var list = el("div", { class: "list" });
       status.models.forEach(function (m) {
         list.appendChild(el("div", { class: "item", "aria-current": m.id === cur ? "true" : null }, [
           el("div", { class: "item__text" }, [el("span", { class: "item__title", text: m.name }), el("span", { class: "item__sub", text: (m.layers || "?") + " layers · " + m.family + (m.supported ? "" : " · not supported") })]),
-          m.id === cur ? el("span", { class: "item__sub", text: "In use" }) :
-            button("Use", { size: "sm", disabled: !m.supported || busy, onclick: function () { api("/api/models/select", { id: m.id }).then(poll1).catch(alertErr); } })
+          m.id === cur ? tag("In use", "blue") :
+            button("Use", { kind: "tertiary", size: "sm", disabled: !m.supported || busy, onclick: function () { api("/api/models/select", { id: m.id }).then(poll1).catch(alertErr); } })
         ]));
       });
-      kids.push(list);
+      kids.push(group([el("h3", { text: "On this device" }), list]));
     }
-    kids.push(el("h3", { text: "Download from Hugging Face" }));
-    kids.push(el("p", { text: "The swarm holds the model in memory as 32-bit numbers, so it needs about 4 GB for each billion parameters, shared across the devices." }));
     var dl = el("div", { class: "list" });
     status.suggested.forEach(function (s) {
       var st = status.downloads[s.repo];
       var have = status.models.some(function (m) { return m.id === s.repo.replace("/", "--"); });
       dl.appendChild(el("div", { class: "item" }, [
         el("div", { class: "item__text" }, [el("span", { class: "item__title", text: s.repo.split("/")[1] }), el("span", { class: "item__sub", text: s.note })]),
-        have ? el("span", { class: "item__sub", text: "Downloaded" }) : st && st.state === "downloading" ? el("span", { class: "item__sub", text: "Downloading…" }) :
-          button("Download", { size: "sm", icon: "download", onclick: function () { api("/api/models/download", { repo: s.repo }).then(poll1).catch(alertErr); } })
+        have ? tag("Downloaded", "green") : st && st.state === "downloading" ? tag("Downloading", "blue") :
+          button("Download", { kind: "ghost", size: "sm", icon: "download", onclick: function () { api("/api/models/download", { repo: s.repo }).then(poll1).catch(alertErr); } })
       ]));
     });
-    kids.push(dl);
-    var input = el("input", { class: "field", placeholder: "owner/model, for example Qwen/Qwen2.5-0.5B-Instruct", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Hugging Face model" });
-    kids.push(el("div", { class: "field-row" }, [input, button("Download", { onclick: function () { api("/api/models/download", { repo: input.value.trim() }).then(poll1).catch(alertErr); } })]));
+    var input = el("input", { class: "cds--text-input mono", id: "hf-repo", placeholder: "Qwen/Qwen2.5-0.5B-Instruct", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    var rows = [el("h3", { text: "Download from Hugging Face" }),
+      el("p", { text: "The swarm holds the model in memory as 32-bit numbers, so it needs about 4 GB for each billion parameters, shared across the devices." }), dl,
+      el("div", {}, [el("label", { class: "cds--label", for: "hf-repo", text: "Model (owner/name)" }),
+        el("div", { class: "cds--field-row" }, [input, button("Download", { kind: "primary", size: "md", icon: "download", onclick: function () { api("/api/models/download", { repo: input.value.trim() }).then(poll1).catch(alertErr); } })])])];
     Object.keys(status.downloads).forEach(function (repo) {
       var st = status.downloads[repo];
-      if (st.state === "downloading") kids.push(progressCard(repo, Math.round(st.done / 1048576) + " of " + (st.total ? Math.round(st.total / 1048576) + " MB" : "…"), st.total ? st.done / st.total : 0));
-      if (st.state === "error") kids.push(el("p", { class: "error", text: repo + ": " + st.error }));
+      if (st.state === "downloading") rows.push(progressBar(repo, Math.round(st.done / 1048576) + " of " + (st.total ? Math.round(st.total / 1048576) + " MB" : "…"), st.total ? st.done / st.total : undefined));
+      if (st.state === "error") rows.push(notification(repo + ": " + st.error, "error"));
     });
+    kids.push(group(rows));
     kids.push(el("p", { text: "Llama and Qwen2 models in .safetensors format work. Set HF_TOKEN on this device for gated models." }));
-    return { title: "Models", kids: kids };
+    return { label: "Models", title: "Models", kids: kids };
   }
 
   function mapSheet() {
@@ -493,73 +622,77 @@
     } else {
       var bar = el("div", { class: "stagebar", role: "img", "aria-label": "How the layers are shared" });
       ds.forEach(function (d) { bar.appendChild(el("span", { style: "flex:" + (d.layers[1] - d.layers[0]), title: d.name + ", " + layersText(d) })); });
-      kids.push(el("p", { text: "Each word goes through these devices in order. Each one runs its layers of " + m.name + " and sends the result to the next." }));
-      kids.push(bar);
-      var pipe = el("div", { class: "pipeline" });
+      var pipe = el("div", { class: "list" });
       ds.forEach(function (d) {
-        var online = d.state === "online" || d.state === "suspect";
         pipe.appendChild(el("div", { class: "item hop" }, [
           el("span", { class: "hop__name", text: d.name }),
-          el("span", { class: "hop__ms" }, [el("span", { text: d.tokens_served ? d.compute_ms + " ms work · " + d.network_ms + " ms network" : "" }), d.kind === "local" ? null : signalBars(d.latency_ms, online)]),
+          el("span", { class: "hop__ms", text: d.tokens_served ? d.compute_ms + " ms work · " + d.network_ms + " ms network" : (d.kind === "local" || d.latency_ms == null ? "" : Math.round(d.latency_ms) + " ms") }),
           el("span", { class: "hop__layers", text: layersText(d) + (d.layers[0] === 0 ? " + input" : "") + (d.layers[1] === m.layers ? " + output" : "") })
         ]));
       });
-      kids.push(pipe);
+      kids.push(group([el("p", { text: "Each word goes through these devices in order. Each one runs its layers of " + m.name + " and sends the result to the next." }), bar, pipe]));
     }
-    kids.push(el("h3", { text: "How to share the model" }));
-    var seg = el("div", { class: "segmented", role: "group", "aria-label": "How to share the model" }, ["spread", "fewest"].map(function (mode) {
-      return el("button", { type: "button", "aria-pressed": status.mode === mode ? "true" : "false", text: mode === "spread" ? "Every Device" : "Fewest Devices",
+    var seg = el("div", { class: "cds--content-switcher", role: "group", "aria-label": "How to share the model" }, ["spread", "fewest"].map(function (mode) {
+      return el("button", { type: "button", class: "cds--content-switcher-btn", "aria-pressed": status.mode === mode ? "true" : "false", text: mode === "spread" ? "Every Device" : "Fewest Devices",
         onclick: function () { api("/api/settings", { mode: mode }).then(poll1); } });
     }));
-    kids.push(seg);
-    kids.push(el("p", { text: status.mode === "spread" ? "Every device that lends memory holds a part. This lets the swarm run models that no single device can hold." :
-      "The model goes on as few devices as it fits on. Fewer hops make each answer faster." }));
-    if (status.plan_error) kids.push(el("p", { class: "error", text: status.plan_error }));
-    kids.push(el("div", { class: "actions" }, [button("Share Out Again", { disabled: busy, onclick: function () { api("/api/plan", {}).then(poll1); } })]));
+    var how = [el("h3", { text: "How to share the model" }), seg,
+      el("p", { text: status.mode === "spread" ? "Every device that lends memory holds a part. This lets the swarm run models that no single device can hold." :
+        "The model goes on as few devices as it fits on. Fewer hops make each answer faster." })];
+    if (status.plan_error) how.push(notification(status.plan_error, "error"));
+    how.push(el("div", { class: "actions" }, [button("Share Out Again", { kind: "tertiary", size: "md", icon: "renew", disabled: busy, onclick: function () { api("/api/plan", {}).then(poll1); } })]));
+    kids.push(group(how));
     var ev = (status.events || []).slice(-6).reverse();
     if (ev.length) {
-      kids.push(el("h3", { text: "Recent" }));
-      kids.push(el("div", { class: "list" }, ev.map(function (e) {
+      kids.push(group([el("h3", { text: "Recent" }), el("div", { class: "list" }, ev.map(function (e) {
         var t = new Date(e.t * 1000);
-        return el("div", { class: "item" }, [el("div", { class: "item__text" }, [el("span", { class: "item__sub", text: t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }), el("span", { text: e.text })])]);
-      })));
+        return el("div", { class: "item" }, [el("div", { class: "item__text" }, [el("span", { class: "item__sub", text: t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }), el("span", { class: "item__title", text: e.text })])]);
+      }))]));
     }
-    return { title: "Swarm Map", kids: kids };
+    return { label: "Swarm", title: "Swarm map", kids: kids };
   }
 
   function alertErr(e) { window.alert(e.message); }
   function poll1() { return api("/api/status").then(function (s) { status = s; render(); }); }
 
   // ---------------------------------------------------------------- wiring
-  $("open-side").appendChild(icon("sidebar", 16));
-  $("open-models").appendChild(icon("doc", 16));
-  $("open-map").appendChild(icon("layers", 16));
-  $("new-chat").appendChild(icon("compose", 16));
-  $("sheet-layer").querySelector(".sheet__head [data-close]").appendChild(icon("close", 16));
+  $("open-side").appendChild(icon("menu", 20));
+  $("open-models").appendChild(icon("machine-learning-model", 20));
+  $("open-map").appendChild(icon("flow", 20));
+  $("new-chat").appendChild(icon("add-comment", 20));
+  $("add-device").appendChild(icon("add", 16));
+  $("sheet-layer").querySelector("[data-close]").appendChild(icon("close", 20));
   setSendButton();
 
-  function setSide(open) { $("app").classList.toggle("side-open", open); $("scrim").hidden = !open; }
-  $("open-side").addEventListener("click", function () { setSide(true); });
+  function setSide(open) {
+    $("app").classList.toggle("side-open", open);
+    $("scrim").hidden = !open;
+    $("open-side").setAttribute("aria-expanded", open ? "true" : "false");
+  }
+  $("open-side").addEventListener("click", function () { setSide(!$("app").classList.contains("side-open")); });
   $("scrim").addEventListener("click", function () { setSide(false); });
-  $("side").addEventListener("click", function (e) { if (e.target.closest(".ir-row, #add-device")) setSide(false); });
+  $("side").addEventListener("click", function (e) { if (e.target.closest(".cds--side-nav__link, #add-device, .closes-side")) setSide(false); });
   $("add-device").addEventListener("click", function () { openSheet("add"); });
   $("open-models").addEventListener("click", function () { openSheet("models"); });
   $("open-map").addEventListener("click", function () { openSheet("map"); });
   $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; saveChat(); threadKey = ""; render(); $("field").focus(); });
-  $("sheet-layer").addEventListener("click", function (e) { if (e.target.closest("[data-close]")) closeSheet(); });
+  $("sheet-layer").addEventListener("click", function (e) { if (e.target === this || e.target.closest("[data-close]")) closeSheet(); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { if (sheet) closeSheet(); else setSide(false); }
     if ((e.metaKey || e.ctrlKey) && e.key === "n" && !e.shiftKey && !e.altKey) { e.preventDefault(); $("new-chat").click(); }
     if ((e.metaKey || e.ctrlKey) && e.key === "i") { e.preventDefault(); openSheet("map"); }
   });
-  $("field").addEventListener("input", function () { autosize(); setSendButton(); });
-  $("field").addEventListener("keydown", function (e) {
-    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send($("field").value); }
+  var field = $("field"), composer = $("composer");
+  field.addEventListener("focus", function () { composer.classList.add("is-focused"); });
+  field.addEventListener("blur", function () { composer.classList.remove("is-focused"); });
+  field.addEventListener("input", function () { autosize(); setSendButton(); });
+  field.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(field.value); }
   });
-  $("composer").addEventListener("submit", function (e) {
+  composer.addEventListener("submit", function (e) {
     e.preventDefault();
     if (busy) { if (controller) controller.abort(); return; }
-    send($("field").value);
+    send(field.value);
   });
 
   if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(function () { });
