@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import platform
 import socket
+import time
 import uuid
 
 
@@ -118,20 +119,36 @@ def free_memory() -> int:
     return total_memory() // 2
 
 
+_LAN_CACHE: tuple[float, list[str]] = (0.0, [])
+
+
 def lan_addresses() -> list[str]:
-    """This device's addresses on the local network (best guess, no traffic is sent)."""
+    """This device's addresses on the local network (best guess, no traffic is sent).
+
+    The answer is kept for 30 s. A name lookup of this host can take many seconds on
+    macOS, so it is used only when the route check finds nothing.
+    """
+    global _LAN_CACHE
+    now = time.time()
+    if _LAN_CACHE[1] and now - _LAN_CACHE[0] < 30:
+        return list(_LAN_CACHE[1])
     out = []
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
             s.connect(("10.255.255.255", 1))  # no packet is sent for UDP connect
-            out.append(s.getsockname()[0])
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = info[4][0]
-            if ip not in out and not ip.startswith("127."):
+            ip = s.getsockname()[0]
+            if ip and ip != "0.0.0.0":
                 out.append(ip)
     except OSError:
         pass
-    return out or ["127.0.0.1"]
+    if not out:
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                ip = info[4][0]
+                if ip not in out and not ip.startswith("127."):
+                    out.append(ip)
+        except OSError:
+            pass
+    out = out or ["127.0.0.1"]
+    _LAN_CACHE = (now, out)
+    return list(out)
