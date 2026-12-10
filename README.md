@@ -10,7 +10,7 @@ This is the working prototype for the design in [concepts_brief.md](concepts_bri
 
 ### macOS: the app
 
-Download `SwarmofHope-<version>-arm64.dmg` from the latest run of the **Mac app (.dmg)** workflow (Actions tab), or from a release. Open the .dmg and drag **SwarmofHope** to **Applications**.
+Download `SwarmofHope-<version>-arm64.dmg` from the latest successful run of the [Mac app (.dmg) workflow](https://github.com/Nabhyaraj-Sonagara/SwarmofHope/actions/workflows/macos-dmg.yml) (under Artifacts; you must be signed in to GitHub), or from a release. Open the .dmg and drag **SwarmofHope** to **Applications**.
 
 The app is not notarized. The first time, right-click the app in Applications and pick **Open**, then pick **Open** again. macOS asks if the app can find devices on your local network: pick **Allow**.
 
@@ -18,23 +18,20 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 
 ### macOS, Linux and Android (Termux): one command
 
-The repository is private, so the installer needs a GitHub token that can read it. With the GitHub CLI:
-
 ```bash
-export GITHUB_TOKEN=$(gh auth token)
-curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
 The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. It does not use sudo. It runs a self test at the end.
 
-- To install a worker only (smaller, no tokenizer), put `SWARMOFHOPE_ROLE=worker` before `bash`.
+- To install a worker only (smaller, no tokenizer):
+  `curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | SWARMOFHOPE_ROLE=worker bash`
 - On Android, install Termux first, then run `pkg install python python-numpy curl`. Termux installs a worker.
 
 ### Windows (not tested yet)
 
 ```powershell
-$env:GITHUB_TOKEN = (gh auth token)
-irm -Headers @{Authorization="Bearer $env:GITHUB_TOKEN"} https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
+irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 ```
 
 ### From source

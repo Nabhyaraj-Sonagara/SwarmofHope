@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 # SwarmofHope installer for macOS, Linux and Android (Termux).
 #
-# The repository is private, so give the installer a GitHub token that can read it:
-#
-#   export GITHUB_TOKEN=$(gh auth token)     # or a fine-grained token with "Contents: read"
-#   curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
-#     https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 #
 # Options (environment variables):
 #   SWARMOFHOPE_ROLE=worker   install the worker only (numpy, no tokenizers). Default on Termux.
@@ -55,18 +51,13 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 if [ -n "${SWARMOFHOPE_SRC:-}" ]; then
   rm -rf "$SRC" && cp -R "$SWARMOFHOPE_SRC" "$SRC"     # a local checkout (for testing)
-elif [ -n "$TOKEN" ]; then
-  curl -fsSL -H "Authorization: Bearer $TOKEN" -H "Accept: application/vnd.github+json" \
-    "https://api.github.com/repos/$REPO/tarball/$REF" -o "$TMP/src.tgz" \
-    || die "could not download the source. Check that GITHUB_TOKEN can read $REPO."
+else
+  AUTH=()
+  [ -n "$TOKEN" ] && AUTH=(-H "Authorization: Bearer $TOKEN")
+  curl -fsSL ${AUTH[@]+"${AUTH[@]}"} "https://github.com/$REPO/archive/$REF.tar.gz" -o "$TMP/src.tgz" \
+    || die "could not download the source from github.com/$REPO."
   mkdir -p "$TMP/x" && tar -xzf "$TMP/src.tgz" -C "$TMP/x"
   rm -rf "$SRC" && mv "$TMP/x"/* "$SRC"
-elif command -v git >/dev/null 2>&1; then
-  rm -rf "$SRC"
-  git clone --depth 1 --branch "$REF" "https://github.com/$REPO.git" "$SRC" \
-    || die "git clone failed. Set GITHUB_TOKEN (for example: export GITHUB_TOKEN=\$(gh auth token)) and run again."
-else
-  die "set GITHUB_TOKEN (the repository is private), or install git."
 fi
 
 # 3. A private virtual environment.
