@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import mimetypes
 import os
 import threading
@@ -30,7 +31,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import __version__, hub, sysinfo
-from .coordinator import Coordinator, render_chat
+from .coordinator import Coordinator, context_limit, render_chat
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 DEFAULT_HTTP_PORT = 8470
@@ -252,9 +253,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True})
             if path == "/api/models/download":
                 repo = hub.check_repo(str(body.get("repo", "")).strip())
-                if c.downloads.get(repo, {}).get("state") == "downloading":
-                    return self._json({"ok": True})
-                c.downloads[repo] = {"state": "downloading", "done": 0, "total": 0, "error": ""}
+                with c.lock:  # two clicks must not start two downloads into the same folder
+                    if c.downloads.get(repo, {}).get("state") == "downloading":
+                        return self._json({"ok": True})
+                    c.downloads[repo] = {"state": "downloading", "done": 0, "total": 0, "error": ""}
                 threading.Thread(target=_download, args=(c, repo), daemon=True).start()
                 return self._json({"ok": True})
             return self._error(404, "not found")
@@ -273,7 +275,11 @@ class Handler(BaseHTTPRequestHandler):
         prompt = render_chat(m.chat_format, msgs)
         ids = m.tokenizer.encode(prompt, add_special_tokens=False).ids
         max_new = max(1, min(int(body.get("max_tokens") or body.get("max_new") or 512), 4096))
-        temperature = float(body.get("temperature", 0.7))
+        temperature = _number(body.get("temperature", 0.7), "temperature", 0.0, 2.0)
+        limit = context_limit(m)
+        if len(ids) >= limit:
+            return self._error(400, f"The conversation is {len(ids)} tokens; this model reads at most {limit}. "
+                                    "Start a new chat.")
         stream = bool(body.get("stream", True)) if not openai else bool(body.get("stream", False))
         cancel = threading.Event()
         created, rid = int(time.time()), "chatcmpl-" + os.urandom(8).hex()
@@ -363,6 +369,17 @@ def _try_ready(c: Coordinator) -> None:
         pass  # the error is in the status
 
 
+def _number(value, name: str, low: float, high: float) -> float:
+    """A finite number in [low, high]; anything else is the caller's mistake (400)."""
+    try:
+        x = float(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a number") from None
+    if not math.isfinite(x) or not low <= x <= high:
+        raise ValueError(f"{name} must be between {low:g} and {high:g}")
+    return x
+
+
 def _download(c: Coordinator, repo: str) -> None:
     st = c.downloads[repo]
 
@@ -372,6 +389,7 @@ def _download(c: Coordinator, repo: str) -> None:
     try:
         mid = hub.download(repo, c.models_dir, prog)
         st["state"] = "done"
+        c._models_cache = (0.0, [])  # show the new model on the next poll
         c.log("model", f"Downloaded {repo}.")
         if c.model is None:
             c.select_model(mid)

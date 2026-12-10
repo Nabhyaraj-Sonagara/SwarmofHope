@@ -4,7 +4,7 @@ Checks:
   1. the layer split fits each device's memory
   2. workers start empty and fetch only their own weights from the coordinator over HTTP
   3. an answer through 3 devices equals the answer of one device (greedy)
-  4. the OpenAI-compatible endpoint, with and without streaming
+  4. the OpenAI-compatible endpoint, with and without streaming; bad input gets a 400
   5. a worker is killed in the middle of an answer: the swarm heals and the answer is unchanged
   6. a stale epoch is refused
   7. other devices need the group code; this device does not
@@ -30,7 +30,7 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 from swarmofhope import protocol, sysinfo  # noqa: E402
-from swarmofhope.coordinator import Coordinator, split_layers  # noqa: E402
+from swarmofhope.coordinator import Coordinator, sample_index, split_layers  # noqa: E402
 from swarmofhope.model import Stage  # noqa: E402
 from swarmofhope.server import serve  # noqa: E402
 from swarmofhope.testmodel import make_tiny_model  # noqa: E402
@@ -162,6 +162,23 @@ def main() -> int:
                 if line.startswith(b"data: ") and line.strip() != b"data: [DONE]":
                     text += json.loads(line[6:])["choices"][0]["delta"].get("content", "")
         check("streaming answer", text == ref)
+
+        print("\n4b. bad input is refused, not crashed on")
+        for bad in ("nan", -1, 99, "warm"):
+            try:
+                post(base, "/v1/chat/completions", {"messages": msgs, "max_tokens": 4, "temperature": bad})
+                check(f"temperature {bad!r} is refused", False)
+            except urllib.error.HTTPError as e:
+                check(f"temperature {bad!r} is refused", e.code == 400, json.load(e).get("error", ""))
+        try:
+            post(base, "/v1/chat/completions", {"messages": [{"role": "user", "content": "hi " * 5000}], "max_tokens": 4})
+            check("a prompt longer than the model's context is refused", False)
+        except urllib.error.HTTPError as e:
+            check("a prompt longer than the model's context is refused", e.code == 400, json.load(e).get("error", ""))
+        rng = np.random.default_rng(0)
+        logits = np.array([30.0, 29.9, -5, -5, -5], np.float32)  # float32 weights that do not sum to exactly 1
+        picks = {sample_index(logits, 0.7, rng) for _ in range(200)}
+        check("sampling float32 logits never fails", picks <= {0, 1, 2, 3, 4} and 0 in picks, str(sorted(picks)))
 
         print("\n5. a device fails during an answer")
         victim = remote[1]

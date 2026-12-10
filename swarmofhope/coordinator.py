@@ -33,6 +33,7 @@ from .worker import DEFAULT_PORT, DISCOVERY_PORT, StageHost
 HEARTBEAT_S = 1.0
 GRACE_S = 10.0  # Wi-Fi power saving can drop a device for a few seconds; wait this long before "offline"
 FORGET_S = 300.0
+MODELS_CACHE_S = 5.0
 MEM_SHARE = 0.8  # use at most this share of a device's free memory
 
 
@@ -296,6 +297,8 @@ class Coordinator:
         self.downloads: dict[str, dict] = {}
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self._beat_lock = threading.Lock()
+        self._models_cache: tuple[float, list[dict]] = (0.0, [])
 
     # ---- life ---------------------------------------------------------------
     def start(self) -> None:
@@ -436,9 +439,10 @@ class Coordinator:
                 local.info, local.last_seen = self.local_host.info(), time.time()
 
     def _spawn_once(self, d: Device) -> None:
-        if getattr(d, "_beating", False):
-            return
-        d._beating = True  # type: ignore[attr-defined]
+        with self._beat_lock:  # one heartbeat in flight per device
+            if getattr(d, "_beating", False):
+                return
+            d._beating = True  # type: ignore[attr-defined]
 
         def beat():
             try:
@@ -621,6 +625,13 @@ class Coordinator:
         stats = {"prefill_s": 0.0, "decode_s": 0.0, "decode_tokens": 0, "heals": 0}
         with self.gen_lock:
             m = self.model
+            if m is None:
+                raise RuntimeError("No model yet. Add a model first.")
+            limit = context_limit(m)
+            if len(ids) >= limit:
+                raise ValueError(f"The conversation is {len(ids)} tokens; this model reads at most {limit}. "
+                                 "Start a new chat.")
+            max_new = min(max_new, limit - len(ids))
             heals = 0
             while True:
                 chain = self.ensure_ready(on_event=emit)
@@ -658,8 +669,7 @@ class Coordinator:
                         if temperature <= 0:
                             tok = int(cand_ids[0])
                         else:
-                            p = np.exp((cand_logits - cand_logits.max()) / temperature)
-                            tok = int(rng.choice(cand_ids, p=p / p.sum()))
+                            tok = int(cand_ids[sample_index(cand_logits, temperature, rng)])
                         pos += len(feed)
                         if tok in m.stop_ids:
                             break
@@ -682,7 +692,9 @@ class Coordinator:
                     if heals > 3:
                         raise RuntimeError(f"Too many failures in one answer. Last: {err}") from err
                 finally:
-                    for d in chain:
+                    for d in chain:  # free the KV cache; skip devices already known to be gone
+                        if d is failed or d.state == "offline":
+                            continue
                         try:
                             d.data.call({"op": "reset", "epoch": epoch, "session": session}, timeout=3)
                         except LinkError:
@@ -694,6 +706,10 @@ class Coordinator:
 
     # ---- for the UI -------------------------------------------------------------------
     def status(self) -> dict:
+        t, models = self._models_cache
+        if time.time() - t > MODELS_CACHE_S:  # the UI polls every second; do not read the disk each time
+            models = self.list_models()
+            self._models_cache = (time.time(), models)
         with self.lock:
             devs = sorted(self.devices.values(), key=lambda d: (d.kind != "local", d.state == "offline", d.name.lower()))
             chain_ids = [d.id for d in self.chain]
@@ -701,7 +717,7 @@ class Coordinator:
                 "device_id": self.local_host.id,
                 "model": self.model.public() if self.model else None,
                 "model_error": self.model_error,
-                "models": self.list_models(),
+                "models": models,
                 "devices": [d.public() for d in devs],
                 "chain": chain_ids,
                 "epoch": self.chain_epoch,
@@ -713,6 +729,20 @@ class Coordinator:
                 "events": list(self.events[-20:]),
                 "downloads": dict(self.downloads),
             }
+
+
+def context_limit(m: "LocalModel") -> int:
+    """Longest prompt + answer the model was trained for (the KV cache grows with it)."""
+    n = m.config.get("max_position_embeddings") or 4096
+    return max(int(n), 16)
+
+
+def sample_index(logits: np.ndarray, temperature: float, rng: np.random.Generator) -> int:
+    """Pick one of the top-k candidates. Works in float64 so the weights always sum to 1."""
+    z = (np.asarray(logits, dtype=np.float64) - float(np.max(logits))) / temperature
+    p = np.exp(z)
+    p /= p.sum()
+    return int(rng.choice(len(p), p=p))
 
 
 def _tensor_needed(name: str, start: int, end: int, cfg: Config, has_head: bool) -> bool:
