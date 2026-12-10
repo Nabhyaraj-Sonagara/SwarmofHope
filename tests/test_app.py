@@ -227,6 +227,20 @@ def main() -> int:
         else:
             print("  SKIP  no broadcast on this network (add devices by address there)")
         coord2.stop()
+
+        print("\n9. a worker hears the app's beacon and joins it over HTTP")
+        coord3 = Coordinator(models, code="join-test", discovery=True, device_id="test-coordinator-3")
+        coord3._discovery_loop = lambda: None  # this app hears no worker beacons (like a blocked firewall)
+        srv3 = serve(coord3, "0.0.0.0", 0)
+        coord3.start()
+        p5 = start_worker(tmp, free_port(), "worker-joins", ["--code", "join-test"], host="0.0.0.0")
+        procs.append(p5)
+        if wait_online(coord3, 2, timeout=10):
+            check("the worker joined by itself", any(d.name == "worker-joins" for d in coord3.devices.values()))
+        else:
+            print("  SKIP  no broadcast on this network")
+        srv3.shutdown()
+        coord3.stop()
     finally:
         for p in procs:
             if p.poll() is None:

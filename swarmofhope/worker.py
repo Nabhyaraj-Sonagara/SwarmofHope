@@ -28,15 +28,16 @@ import socket
 import socketserver
 import threading
 import time
+import urllib.error
 import urllib.request
 
 import numpy as np
 
-from . import protocol, sysinfo
+from . import discovery, protocol, sysinfo
+from .discovery import DISCOVERY_PORT
 from .model import Config, Stage
 from .weights import RemoteWeightStore, WeightStore
 
-DISCOVERY_PORT = 47474
 DEFAULT_PORT = 7100
 
 
@@ -66,6 +67,7 @@ class StageHost:
         self.fetched_mb = 0.0
         self.lock = threading.RLock()
         self._load_token = 0
+        self.last_contact = 0.0
 
     # ---- facts ------------------------------------------------------------
     def info(self) -> dict:
@@ -163,6 +165,7 @@ class StageHost:
         op = h.get("op")
         if self.code and not hmac.compare_digest(str(h.get("code", "")), self.code):
             return {"ok": False, "error": "wrong group code"}, None
+        self.last_contact = time.time()
         if op == "ping":
             return {"ok": True, "t": time.time(), "state": self.state, "epoch": self.epoch}, None
         if op == "info":
@@ -209,27 +212,78 @@ class WorkerServer(socketserver.ThreadingTCPServer):
         self.host = host
 
 
-def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.Event, interval: float = 2.0) -> None:
-    """Tell coordinators on this network that this worker is here (UDP broadcast, and HTTP if --join)."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
-    last_join = 0.0
-    while not stop.is_set():
-        msg = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": host.id, "name": host.name,
-               "port": port, "platform": sysinfo.platform_label()}
+def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.Event, interval: float = 2.0,
+                  quiet: bool = False) -> None:
+    """Tell apps on this network that this worker is here (UDP broadcast, and HTTP if --join).
+
+    It also listens for app beacons, prints the apps it finds, and joins them over HTTP when it
+    has the group code. When nothing works, it prints what to check, once.
+    """
+    say = (lambda *_: None) if quiet else (lambda t: print(f"[worker] {t}", flush=True))
+    sock = discovery.sender()
+    apps: dict[str, tuple[str, int]] = {}
+    joined: dict[str, float] = {}
+    send_error_told = hint_told = False
+    started = time.time()
+
+    def listen() -> None:
         try:
-            sock.sendto(json.dumps(msg).encode(), ("255.255.255.255", DISCOVERY_PORT))
-        except OSError:
-            pass  # no broadcast on this network; --join still works
-        if join and time.time() - last_join > 5:
-            last_join = time.time()
-            url = join if join.startswith("http") else f"http://{join}"
+            ls = discovery.listener()
+        except OSError as e:
+            say(f"cannot listen for apps on UDP {DISCOVERY_PORT} ({e}).")
+            return
+        while not stop.is_set():
+            try:
+                raw, (ip, _) = ls.recvfrom(4096)
+            except (socket.timeout, OSError):
+                continue
+            m = discovery.parse(raw)
+            if not m or m["kind"] != "app" or m.get("id") == host.id:
+                continue
+            key = m.get("id", ip)
+            addr = (ip, int(m.get("http_port", 8470)))
+            if apps.get(key) != addr:
+                apps[key] = addr
+                say(f"found the app '{m.get('name', '?')}' at {ip}:{addr[1]}.")
+
+    threading.Thread(target=listen, daemon=True).start()
+    msg = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": host.id, "name": host.name,
+           "port": port, "platform": sysinfo.platform_label()}
+    while not stop.is_set():
+        err = discovery.send(sock, msg)
+        if err and not send_error_told:
+            send_error_told = True
+            say(f"cannot send broadcasts ({err}). {discovery.hint()}")
+        targets = []
+        if join:
+            targets.append(join if join.startswith("http") else f"http://{join}")
+        elif host.code:
+            targets += [f"http://{ip}:{p}" for ip, p in apps.values()]
+        for url in targets:
+            if time.time() - joined.get(url, 0) < 5:
+                continue
+            joined[url] = time.time()
             try:
                 req = urllib.request.Request(url.rstrip("/") + "/api/join", data=json.dumps(msg).encode(),
                                              headers={"Content-Type": "application/json", "X-Swarm-Code": host.code})
                 urllib.request.urlopen(req, timeout=4).read()
+            except urllib.error.HTTPError as e:
+                if e.code == 401 and not hint_told:
+                    hint_told = True
+                    say(f"{url} refused the join: the group code is wrong or missing (use --code).")
             except Exception:
                 pass
+        if not hint_told and host.last_contact == 0 and time.time() - started > 20:
+            hint_told = True
+            if apps and not host.code:
+                say("an app is on this network, but it has not connected yet. Check that this device allows "
+                    f"incoming TCP on port {port}, or restart with --code <group code> to join it directly.")
+            else:
+                say("no app has connected yet. Check that the app runs on the same Wi-Fi, run `swarmofhope doctor` "
+                    "on both devices, or use --join <app-address>:8470 --code <group code>.")
+        if host.last_contact and not getattr(host, "_told_contact", False):
+            host._told_contact = True  # type: ignore[attr-defined]
+            say("an app connected. This device is in the swarm.")
         stop.wait(interval)
 
 

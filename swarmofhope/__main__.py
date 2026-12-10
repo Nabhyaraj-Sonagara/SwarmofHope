@@ -5,6 +5,7 @@
     swarmofhope worker               lend this device to a swarm (phones, laptops, desktops)
     swarmofhope download Qwen/Qwen2.5-0.5B-Instruct
     swarmofhope selftest             check this install with a tiny built-in model
+    swarmofhope doctor               check if this device can find others on this network
     swarmofhope node | client | plan the stage 1 tools (fixed layer ranges, no app)
 """
 from __future__ import annotations
@@ -105,6 +106,9 @@ def main() -> None:
         m(rest)
     elif cmd == "download":
         download_main(rest)
+    elif cmd == "doctor":
+        from .discovery import doctor_main
+        sys.exit(doctor_main(rest))
     elif cmd == "selftest":
         from .selftest import main as m
         sys.exit(m(rest))

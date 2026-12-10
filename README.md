@@ -51,7 +51,25 @@ swarmofhope selftest
      `swarmofhope worker --join <address>:8470 --code <code>`
 4. Ask a question. The swarm map shows which device holds which layers and how long each step takes.
 
-Workers on the same network also find the app by themselves (UDP broadcast on port 47474). Workers download only their own layers from the app, and keep them in a cache.
+### How devices find each other
+
+- Discovery uses **IPv4 UDP broadcast on port 47474** (to 255.255.255.255 and to x.y.z.255 of each LAN address). There is no IPv6 or mDNS discovery yet.
+- Workers say "worker here" every 2 seconds, and the app connects to them on TCP port 7100.
+- The app says "app here" every 2 seconds. A worker started with `--code` that hears it joins the app over HTTP (port 8470).
+- Only `swarmofhope worker` lends a device. Two copies of the app (for example two Macs with the .dmg) do not lend to each other yet.
+- Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
+- If discovery does not work, join by address: `swarmofhope worker --join <app-address>:8470 --code <code>`. The app shows its address and code under **Add Device…**.
+
+Common blocks:
+- **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, allow incoming connections for it.
+- **Windows:** allow Python through Windows Defender Firewall on private networks.
+- **Wi-Fi with client isolation** (many school, office and hotel networks, and some phone hotspots) blocks devices from seeing each other. Use `--join`, or a home router or hotspot that allows it.
+
+### Where models come from
+
+- The app downloads models from Hugging Face (`https://huggingface.co/<repo>`): the config, the tokenizer and the `.safetensors` weight files only. Set `HF_TOKEN` for gated models.
+- The app keeps them in its data folder: `~/Library/Application Support/SwarmofHope/models` on macOS, `~/.local/share/swarmofhope/models` on Linux, `%LOCALAPPDATA%\SwarmofHope\models` on Windows (or `$SWARMOFHOPE_HOME/models`).
+- Workers do not go to Hugging Face. Each worker downloads only its own layers from the app over HTTP (with the group code), and keeps them in a cache in its data folder.
 
 ### Which device does what
 
@@ -97,6 +115,7 @@ It follows the system light, dark and increased-contrast settings.
 swarmofhope selftest            # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
+swarmofhope doctor              # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)
 ```
 

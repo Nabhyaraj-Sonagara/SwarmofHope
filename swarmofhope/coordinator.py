@@ -24,11 +24,11 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import protocol, sysinfo
+from . import discovery, protocol, sysinfo
 from .model import Config
 from .plan import layer_bytes_from_store
 from .weights import WeightStore
-from .worker import DEFAULT_PORT, DISCOVERY_PORT, StageHost
+from .worker import DEFAULT_PORT, StageHost
 
 HEARTBEAT_S = 1.0
 GRACE_S = 10.0  # Wi-Fi power saving can drop a device for a few seconds; wait this long before "offline"
@@ -296,12 +296,15 @@ class Coordinator:
         self.downloads: dict[str, dict] = {}
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
+        self.http_port = 0  # set by server.serve()
+        self.disc = {"listening": False, "error": "", "send_error": "", "heard": 0, "last_heard": None}
 
     # ---- life ---------------------------------------------------------------
     def start(self) -> None:
         self._spawn(self._heartbeat_loop)
         if self.discovery:
             self._spawn(self._discovery_loop)
+            self._spawn(self._beacon_loop)
         models = self.list_models()
         if models and self.model is None:
             try:
@@ -473,32 +476,45 @@ class Coordinator:
 
         threading.Thread(target=beat, daemon=True).start()
 
+    def _beacon_loop(self) -> None:
+        """Say "app here" on the network, so workers can print it and join over HTTP."""
+        sock = discovery.sender()
+        told = False
+        while not self._stop.is_set():
+            if self.http_port:
+                err = discovery.send(sock, {"app": "swarmofhope", "v": 1, "kind": "app", "id": self.local_host.id,
+                                            "name": self.local_host.name, "http_port": self.http_port})
+                self.disc["send_error"] = err
+                if err and not told:
+                    told = True
+                    self.log("warn", f"Cannot send broadcasts on this network ({err}). {discovery.hint()}")
+            self._stop.wait(2.0)
+
     def _discovery_loop(self) -> None:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        if hasattr(socket, "SO_REUSEPORT"):
-            try:
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-            except OSError:
-                pass
         try:
-            sock.bind(("", DISCOVERY_PORT))
+            sock = discovery.listener()
         except OSError as e:
+            self.disc["error"] = str(e)
             self.log("warn", f"Cannot listen for devices on this network ({e}). Add devices by address.")
             return
-        sock.settimeout(1.0)
+        self.disc["listening"] = True
         while not self._stop.is_set():
             try:
                 raw, (ip, _) = sock.recvfrom(4096)
-                msg = json.loads(raw)
-            except (socket.timeout, ValueError, OSError):
+            except (socket.timeout, OSError):
                 continue
-            if msg.get("app") != "swarmofhope" or msg.get("kind") != "worker" or msg.get("id") == self.local_host.id:
+            msg = discovery.parse(raw)
+            if not msg or msg["kind"] != "worker" or msg.get("id") == self.local_host.id:
                 continue
+            self.disc["heard"] += 1
+            self.disc["last_heard"] = time.time()
             with self.lock:
-                known = self.devices.get(msg["id"])
-            if known is None or (known.host, known.port) != (ip, int(msg.get("port", DEFAULT_PORT))):
-                self.add_remote(ip, int(msg.get("port", DEFAULT_PORT)), "network", msg["id"], msg.get("name"))
+                known = self.devices.get(msg.get("id", ""))
+            port = int(msg.get("port", DEFAULT_PORT))
+            if known is None or (known.host, known.port) != (ip, port):
+                self.add_remote(ip, port, "network", msg.get("id"), msg.get("name"))
+            elif known.state == "offline" and time.time() - (known.last_seen or 0) > 5:
+                threading.Thread(target=self._probe, args=(known,), daemon=True).start()  # it came back
 
     # ---- planning ---------------------------------------------------------------
     def candidates(self) -> list[Device]:
@@ -712,6 +728,8 @@ class Coordinator:
                 "stats": dict(self.stats),
                 "events": list(self.events[-20:]),
                 "downloads": dict(self.downloads),
+                "discovery": dict(self.disc, port=discovery.DISCOVERY_PORT,
+                                  lan=[ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]),
             }
 
 

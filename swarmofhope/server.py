@@ -411,5 +411,6 @@ def serve(coord: Coordinator, host: str = "0.0.0.0", port: int = DEFAULT_HTTP_PO
             continue
     if srv is None:
         raise OSError(f"no free port near {port}")
+    coord.http_port = srv.server_address[1]
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
