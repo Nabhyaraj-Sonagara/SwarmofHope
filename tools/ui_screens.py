@@ -122,7 +122,8 @@ def main(out: str) -> int:
                 ctx.add_init_script(NO_ALERT_JS)
                 page = ctx.new_page()
                 page.on("pageerror", lambda e: errors.append(str(e)))
-                page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+                expect_400 = [False]  # the bad-repo step below gets a 400 on purpose; the browser logs it
+                page.on("console", lambda m: errors.append(m.text) if m.type == "error" and not (expect_400[0] and "status of 400" in m.text) else None)
                 where = f"{label}-{scheme}"
 
                 # A new install: step 1 (get a model) is the current step.
@@ -164,8 +165,10 @@ def main(out: str) -> int:
                 page.click("#open-models")
                 page.wait_for_timeout(400)
                 page.fill("#hf-repo", "not a repo")
+                expect_400[0] = True
                 page.click("#hf-repo + .cds--btn")
                 page.wait_for_timeout(800)
+                expect_400[0] = False
                 page.screenshot(path=os.path.join(out, f"{where}-7-error-toast.png"))
                 result(f"{where} error toast", page.locator(".cds--toast-notification--error").count() >= 1, "no toast", errors)
                 clarity(page, f"{where} error", False, False, errors)
