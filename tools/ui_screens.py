@@ -48,11 +48,17 @@ def start_swarm():
     return coord, f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
-def start_member_app(host: Coordinator, host_url: str) -> str:
-    """An app with no model of its own that is a member of the host's room."""
+def start_member_app():
+    """A room host with the tiny model, and an app with no model of its own that is a member of its room."""
     tmp = tempfile.mkdtemp(prefix="soh-ui-member-")
-    os.makedirs(os.path.join(tmp, "models"))
+    make_tiny_model(os.path.join(tmp, "host-models", "tiny-demo"), layers=8)
+    host = Coordinator(os.path.join(tmp, "host-models"), code="screens4", discovery=False, device_id="ui-room-host",
+                       name="Study Desktop", lend_network=False)
+    hsrv = serve(host, "127.0.0.1", 0)
+    host.start()
+    host_url = f"http://127.0.0.1:{hsrv.server_address[1]}"
     code = host.create_room()
+    os.makedirs(os.path.join(tmp, "models"))
     coord = Coordinator(os.path.join(tmp, "models"), code="screens3", discovery=False, device_id="ui-member",
                         name="Kitchen Laptop", lend_network=False)
     srv = serve(coord, "127.0.0.1", 0)
@@ -60,7 +66,7 @@ def start_member_app(host: Coordinator, host_url: str) -> str:
     coord.join_room(code)
     if not coord.check_host(host_url):
         raise RuntimeError("the member app did not find its room host")
-    return f"http://127.0.0.1:{srv.server_address[1]}/"
+    return host, f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
 def start_empty_app():
@@ -126,9 +132,9 @@ def main(out: str) -> int:
     from playwright.sync_api import sync_playwright
 
     os.makedirs(out, exist_ok=True)
-    host, url = start_swarm()
+    _, url = start_swarm()
     empty_url = start_empty_app()
-    member_url = start_member_app(host, url)
+    host, member_url = start_member_app()
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(channel=os.environ.get("PW_CHANNEL", "chrome"))

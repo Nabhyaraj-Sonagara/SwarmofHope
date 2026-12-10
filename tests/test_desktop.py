@@ -160,7 +160,7 @@ def main() -> int:
         desktop.open_window = real_open
 
     print("5. polls from this device")
-    before = coord.last_local_poll
+    coord.last_local_poll = before = 0.0  # the Windows clock can show the same time for two polls in a row
     urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=5).read()
     check("the server records the poll", coord.last_local_poll > before)
 
