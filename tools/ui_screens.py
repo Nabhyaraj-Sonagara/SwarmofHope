@@ -47,6 +47,28 @@ def start_swarm():
     return f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
+LAYOUT_JS = """() => {
+  const vw = innerWidth, vh = innerHeight, bad = [];
+  const box = (sel) => { const e = document.querySelector(sel); if (!e) return null;
+    const r = e.getBoundingClientRect(); const cs = getComputedStyle(e);
+    return {x: r.x, y: r.y, w: r.width, h: r.height, shown: cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 0}; };
+  if (document.documentElement.scrollWidth > vw + 1) bad.push('page scrolls sideways (' + document.documentElement.scrollWidth + ' > ' + vw + ')');
+  const c = box('#composer');
+  if (!c || !c.shown) bad.push('composer not shown');
+  else if (c.x < 0 || c.x + c.w > vw + 1 || c.y + c.h > vh + 1) bad.push('composer outside the screen');
+  const f = document.querySelector('#field');
+  if (f && parseFloat(getComputedStyle(f).fontSize) < 16 && vw < 720) bad.push('message field under 16px on a phone (iOS zooms)');
+  const side = box('#side'), open = box('#open-side');
+  if (vw < 720) { if (!open || !open.shown) bad.push('no button to show devices on a phone'); }
+  else if (!side || !side.shown) bad.push('device sidebar hidden on a wide screen');
+  document.querySelectorAll('button, a').forEach(b => { const r = b.getBoundingClientRect();
+    if (r.width > 0 && (r.x < -1 || r.x + r.width > vw + 1) && getComputedStyle(b).visibility !== 'hidden' && !b.closest('[hidden]') && !b.closest('#side')) bad.push('button outside the screen: ' + (b.getAttribute('aria-label') || b.textContent.trim()).slice(0, 30)); });
+  const sh = box('.sheet');
+  if (sh && sh.shown && (sh.x < -1 || sh.x + sh.w > vw + 1 || sh.y < -1 || sh.y + sh.h > vh + 1)) bad.push('sheet outside the screen');
+  return bad;
+}"""
+
+
 def main(out: str) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -65,11 +87,13 @@ def main(out: str) -> int:
                 page.goto(url)
                 page.wait_for_timeout(1500)
                 page.screenshot(path=os.path.join(out, f"{label}-{scheme}-1-empty.png"))
+                layout(page, f"{label}-{scheme} empty", errors)
                 box = page.locator("textarea").first
                 box.fill("What is hope?")
                 box.press("Enter")
                 page.wait_for_timeout(2500)
                 page.screenshot(path=os.path.join(out, f"{label}-{scheme}-2-answer.png"))
+                layout(page, f"{label}-{scheme} answer", errors)
                 for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device")):
                     if sel == "#add-device" and page.locator("#open-side").is_visible():
                         page.click("#open-side")
@@ -78,6 +102,7 @@ def main(out: str) -> int:
                     page.click(sel)
                     page.wait_for_timeout(600)
                     page.screenshot(path=os.path.join(out, f"{label}-{scheme}-{n}-{sel[1:]}.png"))
+                    layout(page, f"{label}-{scheme} {sel[1:]}", errors)
                     page.keyboard.press("Escape")
                     page.wait_for_timeout(300)
                 ctx.close()
@@ -87,6 +112,12 @@ def main(out: str) -> int:
         print("page errors:\n  " + "\n  ".join(errors))
         return 1
     return 0
+
+
+def layout(page, where: str, errors: list[str]) -> None:
+    bad = page.evaluate(LAYOUT_JS)
+    print(f"  {'PASS' if not bad else 'FAIL'}  layout {where}" + ("" if not bad else ": " + "; ".join(bad)), flush=True)
+    errors.extend(f"{where}: {b}" for b in bad)
 
 
 if __name__ == "__main__":
