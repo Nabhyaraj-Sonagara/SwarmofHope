@@ -305,6 +305,7 @@ class Coordinator:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self.http_port = 0  # set by server.serve()
+        self.last_local_poll = 0.0  # time of the last /api/status poll from a page on this device
         # Lend this device to other apps on the network too (same group code only).
         self.lend_network = (discovery and lend_local) if lend_network is None else lend_network
         self.worker_port = 0

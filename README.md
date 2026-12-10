@@ -22,7 +22,7 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
-The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. It does not use sudo. It runs a self test at the end.
+The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds SwarmofHope to the app menu. It does not use sudo. It runs a self test at the end.
 
 - To install a worker only (smaller, no tokenizer):
   `curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | SWARMOFHOPE_ROLE=worker bash`
@@ -34,21 +34,27 @@ The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command 
 irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 ```
 
+The installer adds SwarmofHope to the Start menu.
+
 ### From source
 
 ```bash
-pip install ".[app]"        # add [desktop] for the native window
+pip install ".[desktop]"    # or ".[app]" with no native window (the app then opens in a browser)
 swarmofhope selftest
 ```
 
 ## Use
 
-1. Start the app: `swarmofhope` (or open the Mac app). It opens in your browser at http://127.0.0.1:8470.
-2. Get a model: open **Models** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
+1. Start the app: open SwarmofHope from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
+   - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
+   - Open it again while it runs, and you get a second window on the same app.
+   - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
+   - The window keeps its own chat history. A browser tab keeps a separate one.
+2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
 3. Ask a question. With no room, the model runs on this device only.
-4. To use the memory of more devices, open a **room** (below). The swarm map shows which device holds which layers and how long each step takes.
+4. To use the memory of more devices, start a **room** (below). The **Devices** dialog shows how the model is split: which device holds which layers and how long each step takes.
 
-To use the app on a phone or tablet, open the **group link** from **Add Device…** on it. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
+To use the app on a phone or tablet, open the link under **Use on a phone** (in the side panel) on it. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
 
 ### Rooms
 
@@ -56,7 +62,7 @@ A room lets other devices on the same network lend their memory to one device, t
 
 1. **Create a room** on the host: `swarmofhope app --new-room`, or the API `POST /api/room/create`. You get a 6-character code, for example `K7Q2PM` (no 0, O, 1 or I).
 2. **Join the room** on each other device, with that code:
-   - another computer that runs the app: `swarmofhope app --room K7Q2PM`, or open `http://127.0.0.1:8470/join?code=K7Q2PM` on that device and press **Join Room**, or the API `POST /api/room/join {"code": "K7Q2PM"}`;
+   - another computer that runs the app: `swarmofhope app --room K7Q2PM`, or open `http://127.0.0.1:8470/join?code=K7Q2PM` on that device and press **Join room**, or the API `POST /api/room/join {"code": "K7Q2PM"}`;
    - a computer or Android phone (Termux) with no app: `swarmofhope worker --room K7Q2PM`.
 3. In a few seconds the host lists the device, and the next answer uses it.
 4. **Leave the room**: `swarmofhope app --leave-room` or `POST /api/room/leave`. The device then runs models alone again.
@@ -74,7 +80,7 @@ Rules:
 - A room host says "room host here" every 2 seconds. Members and workers with the room code that hear it join over HTTP (port 8470).
 - Members and workers say "worker here" every 2 seconds. The host connects to them on TCP port 7100 (an app uses the next free port up to 7119). The host lists only devices that have its room code.
 - Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
-- If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The app shows its address and group code under **Add Device…**.
+- If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
 
 Common blocks:
 - **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started SwarmofHope from (Terminal or SwarmofHope). If the firewall is on, allow incoming connections for it.
@@ -112,7 +118,9 @@ From another device, send the group code as `Authorization: Bearer <code>`.
 
 The interface uses the IBM Carbon Design System: the Carbon theme tokens and components are in `swarmofhope/web/carbon.css`, with no build step (see `design/carbon/SOURCE.md`). The display type is Cormorant Garamond, with the system sans and monospace for the rest. One web app serves desktop, tablet and phone:
 
-- Desktop and tablet (720 px and wider): the Carbon header, a side nav with the room and the devices, and the chat in the main pane. Settings open as dialogs.
+- Desktop and tablet (720 px and wider): the Carbon header with labeled buttons (Model, Devices, New chat), a side nav with your devices, the room and the phone link, and the chat in the main pane. Settings open as dialogs.
+- The first screen is a start list (a Carbon progress indicator), so a new user needs no tour. Errors show as Carbon toast notifications.
+- The plan and its EGM review are in `docs/designs/`.
 - Phone (below 720 px): the side nav opens from the menu button, and dialogs fill the screen.
 
 It follows the system light and dark settings (Carbon white and g100 themes) and the increased-contrast setting.
@@ -131,6 +139,7 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 ```bash
 swarmofhope selftest            # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, two apps that pool
+python -m tests.test_desktop     # the desktop launcher: window choice, one app per device
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
 swarmofhope doctor              # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)

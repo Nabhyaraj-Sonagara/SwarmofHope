@@ -47,6 +47,43 @@ def start_swarm():
     return f"http://127.0.0.1:{srv.server_address[1]}/"
 
 
+def start_empty_app():
+    """A second app with no model, to check the first step of the start list."""
+    tmp = tempfile.mkdtemp(prefix="soh-ui-empty-")
+    os.makedirs(os.path.join(tmp, "models"))
+    coord = Coordinator(os.path.join(tmp, "models"), code="screens2", discovery=False, device_id="ui-empty")
+    srv = serve(coord, "127.0.0.1", 0)
+    coord.start()
+    return f"http://127.0.0.1:{srv.server_address[1]}/"
+
+
+# The app must never show a browser alert box: record any call as an error.
+NO_ALERT_JS = "window.__alerts = []; window.alert = function (m) { window.__alerts.push(String(m)); };"
+
+# Words that the main screen (header, side nav, chat) must not show. Technical facts stay in dialogs.
+BANNED = ["layer", "lend", "plan", "chain", "swarm map", "group code"]
+
+CLARITY_JS = """(args) => {
+  const [wide, banned, checkThread] = args, bad = [];
+  if (wide) for (const id of ['open-models', 'open-map', 'new-chat']) {
+    const l = document.querySelector('#' + id + ' .header__label');
+    const t = l && getComputedStyle(l).display !== 'none' ? l.textContent.trim() : '';
+    if (t.length < 2) bad.push('header button #' + id + ' shows no text');
+  }
+  const parts = ['.cds--header', '#side'].concat(checkThread ? ['#thread'] : []);
+  const text = parts.map(s => (document.querySelector(s) || {}).innerText || '').join(' ').toLowerCase();
+  for (const w of banned) if (new RegExp('\\\\b' + w + 's?\\\\b').test(text)) bad.push('main screen shows the word "' + w + '"');
+  if ((window.__alerts || []).length) bad.push('alert box: ' + window.__alerts.join(' | '));
+  return bad;
+}"""
+
+START_JS = """() => {
+  const steps = [...document.querySelectorAll('.start .cds--progress-step')];
+  const cur = steps.findIndex(s => s.getAttribute('aria-current') === 'step');
+  return {steps: steps.length, current: cur + 1};
+}"""
+
+
 LAYOUT_JS = """() => {
   const vw = innerWidth, vh = innerHeight, bad = [];
   const box = (sel) => { const e = document.querySelector(sel); if (!e) return null;
@@ -74,6 +111,7 @@ def main(out: str) -> int:
 
     os.makedirs(out, exist_ok=True)
     url = start_swarm()
+    empty_url = start_empty_app()
     errors: list[str] = []
     with sync_playwright() as p:
         browser = p.chromium.launch(channel=os.environ.get("PW_CHANNEL", "chrome"))
@@ -81,19 +119,35 @@ def main(out: str) -> int:
             for label, (w, h, mobile) in SIZES.items():
                 ctx = browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme,
                                           is_mobile=mobile, has_touch=mobile, device_scale_factor=2)
+                ctx.add_init_script(NO_ALERT_JS)
                 page = ctx.new_page()
                 page.on("pageerror", lambda e: errors.append(str(e)))
                 page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+                where = f"{label}-{scheme}"
+
+                # A new install: step 1 (get a model) is the current step.
+                page.goto(empty_url)
+                page.wait_for_timeout(1500)
+                page.screenshot(path=os.path.join(out, f"{where}-0-no-model.png"))
+                layout(page, f"{where} no model", errors)
+                st = page.evaluate(START_JS)
+                result(f"{where} start list with no model", st == {"steps": 3, "current": 1}, str(st), errors)
+                clarity(page, f"{where} no model", w >= 720, True, errors)
+
                 page.goto(url)
                 page.wait_for_timeout(1500)
-                page.screenshot(path=os.path.join(out, f"{label}-{scheme}-1-empty.png"))
-                layout(page, f"{label}-{scheme} empty", errors)
+                page.screenshot(path=os.path.join(out, f"{where}-1-empty.png"))
+                layout(page, f"{where} empty", errors)
+                st = page.evaluate(START_JS)
+                result(f"{where} start list with a model", st == {"steps": 3, "current": 3}, str(st), errors)
+                clarity(page, f"{where} empty", w >= 720, True, errors)
                 box = page.locator("textarea").first
                 box.fill("What is hope?")
                 box.press("Enter")
                 page.wait_for_timeout(2500)
-                page.screenshot(path=os.path.join(out, f"{label}-{scheme}-2-answer.png"))
-                layout(page, f"{label}-{scheme} answer", errors)
+                page.screenshot(path=os.path.join(out, f"{where}-2-answer.png"))
+                layout(page, f"{where} answer", errors)
+                clarity(page, f"{where} answer", w >= 720, False, errors)
                 for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device"), (6, "#join-room")):
                     if sel in ("#add-device", "#join-room") and page.locator("#open-side").is_visible():
                         page.click("#open-side")
@@ -105,6 +159,17 @@ def main(out: str) -> int:
                     layout(page, f"{label}-{scheme} {sel[1:]}", errors)
                     page.keyboard.press("Escape")
                     page.wait_for_timeout(300)
+
+                # An error shows as a Carbon toast, not as an alert box.
+                page.click("#open-models")
+                page.wait_for_timeout(400)
+                page.fill("#hf-repo", "not a repo")
+                page.click("#hf-repo + .cds--btn")
+                page.wait_for_timeout(800)
+                page.screenshot(path=os.path.join(out, f"{where}-7-error-toast.png"))
+                result(f"{where} error toast", page.locator(".cds--toast-notification--error").count() >= 1, "no toast", errors)
+                clarity(page, f"{where} error", False, False, errors)
+                page.keyboard.press("Escape")
                 ctx.close()
         browser.close()
     print("saved screenshots to", out)
@@ -112,6 +177,17 @@ def main(out: str) -> int:
         print("page errors:\n  " + "\n  ".join(errors))
         return 1
     return 0
+
+
+def result(name: str, ok: bool, detail: str, errors: list[str]) -> None:
+    print(f"  {'PASS' if ok else 'FAIL'}  {name}" + ("" if ok else ": " + detail), flush=True)
+    if not ok:
+        errors.append(f"{name}: {detail}")
+
+
+def clarity(page, where: str, wide: bool, check_thread: bool, errors: list[str]) -> None:
+    bad = page.evaluate(CLARITY_JS, [wide, BANNED, check_thread])
+    result(f"clarity {where}", not bad, "; ".join(bad), errors)
 
 
 def layout(page, where: str, errors: list[str]) -> None:

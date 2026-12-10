@@ -72,7 +72,8 @@ VPY="$DIR/venv/bin/python"
 if [ "$ROLE" = worker ]; then
   "$VPY" -m pip install -q "$SRC"
 else
-  "$VPY" -m pip install -q "$SRC[app]"
+  # [desktop] adds pywebview for the app's own window. If it does not install, the app opens in a browser window.
+  "$VPY" -m pip install -q "$SRC[desktop]" || "$VPY" -m pip install -q "$SRC[app]"
 fi
 
 # 4. The launcher.
@@ -80,7 +81,25 @@ if [ "$TERMUX" = 1 ]; then BIN="$PREFIX/bin"; else BIN="$HOME/.local/bin"; fi
 mkdir -p "$BIN"
 ln -sf "$DIR/venv/bin/swarmofhope" "$BIN/swarmofhope"
 
-# 5. Check the install.
+# 5. An entry in the app menu (Linux desktops). On a Mac, the .dmg gives an app for the Dock.
+if [ "$ROLE" != worker ] && [ "$TERMUX" = 0 ] && [ "$(uname -s)" = Linux ]; then
+  cp "$SRC/swarmofhope/web/icons/icon-512.png" "$DIR/icon.png"
+  APPS="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+  mkdir -p "$APPS"
+  cat > "$APPS/swarmofhope.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=SwarmofHope
+Comment=Run one language model across the devices on your network
+Exec="$DIR/venv/bin/swarmofhope"
+Icon=$DIR/icon.png
+Terminal=false
+Categories=Utility;
+StartupWMClass=SwarmofHope
+EOF
+fi
+
+# 6. Check the install.
 say "Checking the install..."
 if [ "$ROLE" = worker ]; then
   "$BIN/swarmofhope" version >/dev/null
@@ -94,7 +113,8 @@ if [ "$ROLE" = worker ]; then
   echo "Lend this device to a swarm:   swarmofhope worker --join <app-address>:8470 --code <group-code>"
   echo "(The app shows this command under Add Device.)"
 else
-  echo "Start the app:                 swarmofhope"
+  echo "Start the app:                 swarmofhope   (it opens in its own window)"
+  [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open SwarmofHope from your app menu."
   echo "Get a model (about 1 GB):      swarmofhope download Qwen/Qwen2.5-0.5B-Instruct"
   echo "Lend another device:           run this installer there with SWARMOFHOPE_ROLE=worker"
 fi

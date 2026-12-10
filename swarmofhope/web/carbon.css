@@ -441,3 +441,48 @@ a:hover { color: var(--cds-link-primary-hover); }
   .cds--modal, .cds--modal-container, .cds--progress-bar--indeterminate .cds--progress-bar__bar, .cds--inline-loading__dots span { animation: none; }
   .cds--btn, .cds--progress-bar__bar { transition: none; }
 }
+
+/* ---------------------------------------------------------------- progress indicator (vertical) */
+.cds--progress { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.cds--progress-step { position: relative; display: grid; grid-template-columns: 24px 1fr; column-gap: var(--cds-spacing-03); padding-bottom: var(--cds-spacing-06); }
+.cds--progress-step:last-child { padding-bottom: 0; }
+.cds--progress-line { position: absolute; top: 20px; bottom: 0; left: 7.5px; width: 1px; background: var(--cds-border-subtle-01); }
+.cds--progress-step:last-child .cds--progress-line { display: none; }
+.cds--progress-step--complete .cds--progress-line { background: var(--cds-interactive); }
+.cds--progress-mark { position: relative; z-index: 1; display: block; width: 16px; height: 16px; margin-top: 2px; border-radius: 50%; background: var(--cds-background); }
+.cds--progress-step--incomplete .cds--progress-mark { border: 1px dashed var(--cds-icon-secondary); }
+.cds--progress-step--current .cds--progress-mark { border: 2px solid var(--cds-interactive); }
+.cds--progress-step--current .cds--progress-mark::after { content: ""; position: absolute; inset: 2px; border-radius: 50%; background: linear-gradient(90deg, var(--cds-interactive) 50%, transparent 50%); }
+.cds--progress-step--complete .cds--progress-mark { color: var(--cds-interactive); background: transparent; }
+.cds--progress-step--complete .cds--progress-mark .cds--icon { display: block; width: 16px; height: 16px; background: var(--cds-background); border-radius: 50%; }
+.cds--progress-label { font-size: var(--type-body-size); line-height: 20px; font-weight: 600; color: var(--cds-text-primary); }
+.cds--progress-step--incomplete .cds--progress-label { color: var(--cds-text-secondary); font-weight: 400; }
+.cds--progress-optional { margin-left: var(--cds-spacing-03); font-weight: 400; font-size: var(--type-label-size); color: var(--cds-text-helper); }
+.cds--progress-body { grid-column: 2; display: flex; flex-direction: column; align-items: flex-start; gap: var(--cds-spacing-04); margin-top: var(--cds-spacing-03); color: var(--cds-text-secondary); }
+.cds--progress-body p { margin: 0; }
+
+/* ---------------------------------------------------------------- toast notification */
+.cds--toast-notification {
+  position: relative; display: flex; align-items: flex-start; gap: var(--cds-spacing-05); width: 100%;
+  padding: 15px 48px 15px 13px; text-align: left;
+  border-left: 3px solid var(--cds-support-info); background: var(--cds-layer-01); color: var(--cds-text-primary);
+  font-size: var(--type-body-size); line-height: 18px; box-shadow: 0 2px 6px var(--cds-shadow);
+  animation: cds--toast-in var(--cds-moderate-01) var(--cds-ease-entrance);
+}
+[data-theme^="dark"] .cds--toast-notification { box-shadow: 0 2px 6px var(--cds-shadow), inset 0 0 0 1px var(--cds-border-subtle-01); }
+.cds--toast-notification > .cds--icon { flex: none; width: 20px; height: 20px; margin-top: -1px; color: var(--cds-support-info); }
+.cds--toast-notification__details { min-width: 0; overflow-wrap: anywhere; }
+.cds--toast-notification__close-button {
+  position: absolute; top: 0; right: 0; display: grid; place-items: center; width: 48px; height: 48px; padding: 0; border: 0;
+  background: transparent; color: var(--cds-icon-primary); cursor: pointer;
+}
+.cds--toast-notification__close-button:hover { background: var(--cds-background-hover); }
+.cds--toast-notification__close-button:focus-visible { outline: 2px solid var(--cds-focus); outline-offset: -2px; }
+.cds--toast-notification--error { border-left-color: var(--cds-support-error); }
+.cds--toast-notification--error > .cds--icon { color: var(--cds-support-error); }
+.cds--toast-notification--success { border-left-color: var(--cds-support-success); }
+.cds--toast-notification--success > .cds--icon { color: var(--cds-support-success); }
+.cds--toast-notification--warning { border-left-color: var(--cds-support-warning); }
+.cds--toast-notification--warning > .cds--icon { color: var(--cds-support-warning); }
+@keyframes cds--toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .cds--toast-notification { animation: none; } }

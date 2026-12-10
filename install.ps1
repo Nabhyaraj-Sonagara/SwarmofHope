@@ -23,6 +23,29 @@ Move-Item (Get-ChildItem $x | Select-Object -First 1).FullName $src
 $venv = Join-Path $Dir "venv"
 if (Get-Command py -ErrorAction SilentlyContinue) { & py -3 -m venv $venv } else { & python -m venv $venv }
 $vpy = Join-Path $Dir "venv\Scripts\python.exe"
-if ($Role -eq "worker") { & $vpy -m pip install -q $src } else { & $vpy -m pip install -q "$src[app]" }
+if ($Role -eq "worker") {
+  & $vpy -m pip install -q $src
+} else {
+  # [desktop] adds pywebview for the app's own window. If it does not install, the app opens in the browser.
+  & $vpy -m pip install -q "$src[desktop]"
+  if ($LASTEXITCODE -ne 0) { & $vpy -m pip install -q "$src[app]" }
+}
+if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
 & (Join-Path $Dir "venv\Scripts\swarmofhope.exe") selftest
-Write-Host "SwarmofHope is installed. Start it with:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe')"
+if ($LASTEXITCODE -ne 0) { throw "the self test failed" }
+
+if ($Role -ne "worker") {
+  # A Start menu entry. swarmofhope-desktop.exe opens the app with no console window.
+  $icon = Join-Path $Dir "icon.ico"
+  Copy-Item (Join-Path $src "swarmofhope\web\icons\icon.ico") $icon -Force
+  $lnk = Join-Path ([Environment]::GetFolderPath("Programs")) "SwarmofHope.lnk"
+  $sc = (New-Object -ComObject WScript.Shell).CreateShortcut($lnk)
+  $sc.TargetPath = Join-Path $Dir "venv\Scripts\swarmofhope-desktop.exe"
+  $sc.WorkingDirectory = $Dir
+  $sc.IconLocation = $icon
+  $sc.Description = "Run one language model across the devices on your network"
+  $sc.Save()
+  Write-Host "SwarmofHope is installed. Open it from the Start menu, or run:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe')"
+} else {
+  Write-Host "SwarmofHope is installed. Start the worker with:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe') worker"
+}

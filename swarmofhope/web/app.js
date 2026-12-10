@@ -130,6 +130,7 @@
   // ---------------------------------------------------------------- polling
   function poll() {
     api("/api/status").then(function (s) {
+      notice(s);
       status = s;
       render();
     }).catch(function () {
@@ -138,6 +139,40 @@
       var loading = status && (status.plan_state === "loading" || Object.keys(status.downloads || {}).some(function (k) { return status.downloads[k].state === "downloading"; }));
       setTimeout(poll, loading ? 700 : 1500);
     });
+  }
+
+  // Toasts for changes that arrive in /api/status. The first poll only records what is there.
+  var polled = false, seenErr = {}, prevMembers = null;
+  function notice(s) {
+    Object.keys(s.downloads || {}).forEach(function (repo) {
+      var d = s.downloads[repo];
+      if (d.state !== "error") return;
+      var k = repo + "|" + d.error;
+      if (!seenErr[k] && polled) toast(repo + ": " + d.error, "error");
+      seenErr[k] = true;
+    });
+    var m = s.room && s.room.role === "host" ? (s.room.members || []) : null;
+    if (polled && prevMembers && m) {
+      m.filter(function (x) { return prevMembers.indexOf(x) < 0; }).forEach(function (n) { toast(n + " joined the room.", "success"); });
+      prevMembers.filter(function (x) { return m.indexOf(x) < 0; }).forEach(function (n) { toast(n + " left the room.", "info"); });
+    }
+    prevMembers = m;
+    polled = true;
+  }
+
+  function toast(text, kind) {
+    kind = kind || "info";
+    var box = $("toasts");
+    var glyph = { info: "information--filled", warning: "warning--filled", error: "error--filled", success: "checkmark--filled" }[kind];
+    var t = el("div", { class: "cds--toast-notification cds--toast-notification--" + kind, role: kind === "error" ? "alert" : "status" }, [
+      icon(glyph, 20), el("div", { class: "cds--toast-notification__details", text: text })]);
+    var close = el("button", { type: "button", class: "cds--toast-notification__close-button", "aria-label": "Close", title: "Close",
+      onclick: function () { t.remove(); } }, [icon("close", 20)]);
+    t.appendChild(close);
+    box.appendChild(t);
+    while (box.children.length > 4) box.firstChild.remove();
+    if (kind !== "error") setTimeout(function () { t.remove(); }, 5000);
+    return t;
   }
 
   // ---------------------------------------------------------------- render
@@ -150,7 +185,7 @@
     if (sheet) renderSheet();
   }
 
-  // ---- room panel (top of the side nav)
+  // ---- room panel (side nav, under the devices)
   var roomKey = "";
   function renderRoom() {
     var r = status.room, here = status.here !== false;
@@ -163,29 +198,28 @@
     var kids = [head];
     if (!r) {
       kids.push(el("p", { class: "room__text", text: here ?
-        "Make a room to run a model across your devices, or join a room with its 6-character code." :
-        "This device is not in a room. Open SwarmofHope on the device itself to create or join one." }));
+        "A room lets other devices help run the model. Start a room here, then type its code on the other devices." :
+        "Open SwarmofHope on the computer itself to start or join a room." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
-        button("Create Room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
-        button("Join Room…", { kind: "tertiary", size: "md", icon: "login", id: "join-room", cls: "closes-side", onclick: function () { openSheet("join"); } })
+        button("Start a room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
+        button("Join a room", { kind: "tertiary", size: "md", icon: "login", id: "join-room", cls: "closes-side", onclick: function () { openSheet("join"); } })
       ]));
     } else if (r.role === "host") {
       var n = (r.members || []).length;
       kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", "aria-label": "Room code " + r.code.split("").join(" "), text: r.code })]));
       kids.push(el("p", { class: "room__text", text: n ? plural(n, "device", "devices") + " joined: " + r.members.join(", ") + "." :
-        "No device has joined yet. On another device, pick Join Room and type this code." }));
+        "No device has joined yet. On the other device, click Join a room and type this code." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
-        button("Copy Code", { kind: "secondary", size: "md", icon: "copy", onclick: function () { copy(r.code, this); } }),
-        button("Room Details…", { kind: "ghost", size: "md", icon: "events", cls: "closes-side", onclick: function () { openSheet("room"); } }),
-        button("Leave Room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })
+        button("Copy code", { kind: "secondary", size: "md", icon: "copy", onclick: function () { copy(r.code, this); } }),
+        button("How to join", { kind: "ghost", size: "md", icon: "events", cls: "closes-side", onclick: function () { openSheet("room"); } }),
+        button("Leave room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })
       ]));
     } else {
       kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]));
       kids.push(el("span", { class: "cds--status " + (r.connected ? "cds--status--online" : "cds--status--warning") }, [el("span", { class: "cds--status__shape" }),
         el("span", { text: r.connected ? "Connected to " + (r.host_name || "the host") : "Looking for the host of this room…" })]));
-      kids.push(el("p", { class: "room__text", text: r.lent_to ? "This device lends its memory to " + r.lent_to + ". When you use this app yourself, this device comes first." :
-        "This device lends its memory to the host. When you use this app yourself, this device comes first." }));
-      if (here) kids.push(el("div", { class: "room__actions" }, [button("Leave Room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })]));
+      kids.push(el("p", { class: "room__text", text: "This device helps " + (r.lent_to || r.host_name || "the host") + " run its model. When you use this app yourself, this device comes first." }));
+      if (here) kids.push(el("div", { class: "room__actions" }, [button("Leave room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })]));
     }
     box.replaceChildren.apply(box, kids);
   }
@@ -197,16 +231,14 @@
   function deviceRow(d) {
     var online = d.state === "online" || d.state === "suspect";
     var inChain = status.chain.indexOf(d.id) >= 0;
-    var sub = d.kind === "local" ? "this device" : d.address;
-    if (d.layers) sub += " · " + layersText(d);
-    else if (!d.enabled) sub += " · not lending";
+    var sub = (d.kind === "local" ? "This device · " : "") + (!d.enabled ? "not used" : d.layers ? "helps run the model" : online ? "ready to help" : "");
     var loading = d.load_state === "loading" && d.layers;
     var stateText = { online: "Online", suspect: "Not answering", offline: "Offline", connecting: "Connecting" }[d.state] || d.state;
     var shape = d.state === "online" ? "online" : d.state === "offline" ? "offline" : "warning";
     var text = el("span", { class: "row__text" }, [
       el("span", { class: "row__title", text: d.name }),
       el("span", { class: "row__sub", text: sub }),
-      loading ? el("span", { class: "row__track", role: "progressbar", "aria-label": "Loading layers", "aria-valuenow": Math.round(d.load_progress * 100) },
+      loading ? el("span", { class: "row__track", role: "progressbar", "aria-label": "Getting ready", "aria-valuenow": Math.round(d.load_progress * 100) },
         [el("span", { class: "row__fill", style: "width:" + Math.round(d.load_progress * 100) + "%" })]) : null
     ]);
     var end = d.kind === "local" || !online || d.latency_ms == null ? null : el("span", { class: "row__end", title: "Latency", text: Math.round(d.latency_ms) + " ms" });
@@ -221,15 +253,15 @@
     var local = status.devices.filter(function (d) { return d.kind === "local"; });
     var remote = status.devices.filter(function (d) { return d.kind !== "local"; });
     var r = status.room;
-    var waiting = !r ? "Not in a room. This device runs models alone." : r.role === "host" ? "Waiting for devices to join this room…" : "This device works for the host of the room.";
-    var kids = [el("div", { class: "cds--side-nav__heading", text: "This device" })].concat(local.map(deviceRow))
-      .concat([el("div", { class: "cds--side-nav__heading", text: "Swarm" })])
-      .concat(remote.length ? remote.map(deviceRow) : [el("div", { class: "empty-side", text: waiting })]);
+    var hint = !r ? "Only this device so far. Click Add a device to connect another one." :
+      r.role === "host" ? "Waiting for devices to join room " + r.code + "." : "This device helps the room host.";
+    var kids = [el("div", { class: "cds--side-nav__heading", text: "Your devices" })].concat(local.map(deviceRow)).concat(remote.map(deviceRow));
+    if (!remote.length) kids.push(el("div", { class: "empty-side", text: hint }));
     box.replaceChildren.apply(box, kids);
     var link = (status.join.links || [])[0];
     $("join-link").textContent = link || "No network address";
     if (link && !$("copy-join")) {
-      var b = button("Copy Link", { kind: "ghost", size: "sm", icon: "copy", id: "copy-join", onclick: function () { copy((status.join.links || [])[0], this); } });
+      var b = button("Copy link", { kind: "ghost", size: "sm", icon: "copy", id: "copy-join", onclick: function () { copy((status.join.links || [])[0], this); } });
       $("identity").appendChild(b);
     }
   }
@@ -238,19 +270,28 @@
     return status.devices.filter(function (d) { return d.layers; }).sort(function (a, b) { return a.layers[0] - b.layers[0]; });
   }
 
+  function onlineCount() { return status.devices.filter(function (d) { return d.enabled && d.state === "online"; }).length; }
+  function remoteOnline() { return status.devices.filter(function (d) { return d.kind !== "local" && d.enabled && d.state === "online"; }).length; }
+
+  function setLabel(id, text) {
+    var b = $(id);
+    b.querySelector(".header__label").textContent = text;
+    b.setAttribute("aria-label", text); b.title = text;
+  }
+
   function renderTitle() {
     var m = status.model;
     $("title").textContent = m ? m.name : "SwarmofHope";
+    setLabel("open-models", m ? "Model: " + m.name : "Choose a model");
+    setLabel("open-map", "Devices · " + onlineCount());
     var sub = $("subtitle");
     sub.classList.toggle("bar__subtitle--busy", busy || status.plan_state === "loading");
-    if (busy) sub.textContent = "Answering";
-    else if (status.plan_state === "loading") sub.textContent = "Sharing out the layers";
+    if (busy) sub.textContent = "Writing the answer";
+    else if (status.plan_state === "loading") sub.textContent = "Getting devices ready";
     else if (!m) sub.textContent = "No model yet";
     else {
-      var on = status.devices.filter(function (d) { return d.enabled && d.state === "online"; }).length;
-      var parts = [m.layers + " layers", plural(on, "device", "devices")];
+      var parts = [plural(onlineCount(), "device", "devices")];
       if (status.room) parts.push("room " + status.room.code);
-      if (status.stats.tokens_per_s) parts.push(status.stats.tokens_per_s.toFixed(1) + " tokens/s");
       sub.textContent = parts.join(" · ");
     }
     setSendButton();
@@ -260,7 +301,8 @@
   var threadKey = "";
   function renderThread() {
     var key = JSON.stringify([chat.length, status.model && status.model.id, status.plan_state, status.plan_error, status.room && status.room.role,
-      status.devices.map(function (d) { return [d.load_progress, d.load_state]; }), busy, status.model_error]);
+      status.devices.map(function (d) { return [d.load_progress, d.load_state]; }), busy, status.model_error, status.downloads,
+      remoteOnline(), status.here]);
     if (key === threadKey && !live) return;
     threadKey = key;
     var t = $("thread");
@@ -277,7 +319,7 @@
     });
     if (busy && live && !live.content) {
       inner.appendChild(el("div", { class: "msg msg--ai" }, [prev === "ai" ? null : aiHead(),
-        el("div", { class: "cds--inline-loading", role: "status" }, [el("span", { class: "cds--inline-loading__dots", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]), el("span", { text: "The swarm is answering" })])]));
+        el("div", { class: "cds--inline-loading", role: "status" }, [el("span", { class: "cds--inline-loading__dots", "aria-hidden": "true" }, [el("span"), el("span"), el("span")]), el("span", { text: "Writing the answer" })])]));
     }
     t.replaceChildren(inner);
     if (nearBottom || busy) t.scrollTop = t.scrollHeight;
@@ -302,38 +344,68 @@
       el("div", { class: "msg__body", text: msg.content || (msg === live ? "…" : "") }), meta]);
   }
 
+  var EXAMPLES = ["Explain how a rainbow forms, in three sentences.", "Give me three ideas for a weekend project.", "What is a good first step to learn to code?"];
+
+  function step(n, title, state, body, optional) {
+    return el("li", { class: "cds--progress-step cds--progress-step--" + state, "aria-current": state === "current" ? "step" : null }, [
+      el("span", { class: "cds--progress-line" }),
+      el("span", { class: "cds--progress-mark" }, [state === "complete" ? icon("checkmark--filled", 16, "Done") : null]),
+      el("span", { class: "cds--progress-label" }, [n + ". " + title, optional ? el("span", { class: "cds--progress-optional", text: "Optional" }) : null]),
+      el("div", { class: "cds--progress-body" }, body)
+    ]);
+  }
+
   function emptyState() {
-    var m = status.model, r = status.room;
+    var m = status.model, here = status.here !== false;
     var box = el("div", { class: "empty" });
-    if (!m) {
-      box.appendChild(el("p", { class: "empty__eyebrow", text: "SwarmofHope" }));
-      box.appendChild(el("h1", { class: "empty__title", text: "Add a model" }));
-      box.appendChild(el("p", { class: "empty__text", text: status.model_error ||
-        "Pick a model to download. It runs on this device. Make a room and other devices can join it, so each device holds only a part of the model." }));
-      box.appendChild(button("Choose a Model…", { kind: "primary", icon: "machine-learning-model", onclick: function () { openSheet("models"); } }));
-      return box;
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "SwarmofHope" }));
+    box.appendChild(el("h1", { class: "empty__title", text: "Get started" }));
+    var downloads = status.downloads || {};
+    var running = Object.keys(downloads).filter(function (k) { return downloads[k].state === "downloading"; });
+    var failed = Object.keys(downloads).filter(function (k) { return downloads[k].state === "error"; });
+
+    var one = [];
+    if (m) one.push(el("p", { text: m.name + " is ready." }));
+    else {
+      if (running.length) running.forEach(function (repo) {
+        var st = downloads[repo];
+        one.push(progressBar("Downloading " + repo.split("/")[1], Math.round(st.done / 1048576) + " of " + (st.total ? Math.round(st.total / 1048576) + " MB" : "…"), st.total ? st.done / st.total : undefined));
+      });
+      else one.push(el("p", { text: "Download a free model. It runs on this computer." }));
+      if (status.model_error) one.push(notification(status.model_error, "error"));
+      failed.forEach(function (repo) { one.push(notification(repo + ": " + downloads[repo].error, "error")); });
+      if (!running.length) one.push(button("Choose a model", { kind: "primary", size: "md", icon: "machine-learning-model", id: "start-model", onclick: function () { openSheet("models"); } }));
     }
-    if (status.plan_state === "loading") {
-      box.appendChild(el("p", { class: "empty__eyebrow", text: m.name }));
-      box.appendChild(el("h1", { class: "empty__title", text: "Sharing out the model" }));
-      box.appendChild(el("p", { class: "empty__text", text: "Each device gets its layers. Devices that do not have the model get only their part from this device." }));
+
+    var others = remoteOnline();
+    var two = others ? [el("p", { text: plural(others, "other device helps", "other devices help") + " run the model." })] :
+      [el("p", { text: "Other computers, phones and tablets on your Wi-Fi can help run bigger models." }),
+        here ? button("Add a device", { kind: "tertiary", size: "md", icon: "add", id: "start-devices", onclick: function () { openSheet("devices"); } }) :
+          el("p", { text: "Open SwarmofHope on the computer itself to add devices." })];
+
+    var three = [];
+    if (!m) three.push(el("p", { text: "Type a question in the box at the bottom, then press Enter." }));
+    else if (status.plan_state === "loading") {
+      three.push(el("p", { text: "Getting devices ready. Each device gets its part of " + m.name + "." }));
       var list = el("div", { class: "load-list" });
       chainOrPlanned().forEach(function (d) {
         var ready = d.load_state === "ready";
-        list.appendChild(progressBar(d.name + (d.layers ? " · " + layersText(d) : ""),
-          ready ? "Ready" : d.fetched_mb ? Math.round(d.fetched_mb) + " MB received" : "Loading", ready ? 1 : d.load_progress));
+        list.appendChild(progressBar(d.name, ready ? "Ready" : d.fetched_mb ? Math.round(d.fetched_mb) + " MB received" : "Getting ready", ready ? 1 : d.load_progress));
       });
-      box.appendChild(list);
-      return box;
+      three.push(list);
+    } else {
+      if (status.plan_state === "error" && status.plan_error) three.push(notification(status.plan_error, "error"));
+      three.push(el("p", { text: "Type in the box at the bottom, or try one of these:" }));
+      three.push(el("div", { class: "examples" }, EXAMPLES.map(function (q) {
+        return button(q, { kind: "tertiary", size: "md", cls: "example", onclick: function () { send(q); } });
+      })));
     }
-    var on = status.devices.filter(function (d) { return d.enabled && d.state === "online"; }).length;
-    box.appendChild(el("p", { class: "empty__eyebrow", text: m.name }));
-    box.appendChild(el("h1", { class: "empty__title", text: "Ask the swarm" }));
-    box.appendChild(el("p", { class: "empty__text", text: (status.plan_state === "error" ? status.plan_error + " " : "") +
-      (on > 1 ? m.name + " runs across " + on + " devices. Each device holds a part of the model." :
-        r && r.role === "host" ? m.name + " runs on this device. When devices join room " + r.code + ", the model is shared out to them." :
-        m.name + " runs on this device. Make a room to share it with other devices.") }));
-    box.appendChild(notification("Questions and answers stay on this network. Devices in the swarm can read the work they do."));
+
+    box.appendChild(el("ol", { class: "cds--progress start", "aria-label": "Get started" }, [
+      step(1, "Get a model", m ? "complete" : "current", one),
+      step(2, "Add your other devices", others ? "complete" : "incomplete", two, !others),
+      step(3, "Ask a question", m ? "current" : "incomplete", three)
+    ]));
     return box;
   }
 
@@ -371,7 +443,7 @@
         live.failed = e.message;
       })
       .then(function () {
-        if (live && !live.content && !live.failed && !live.meta) live.failed = "The swarm sent no answer.";
+        if (live && !live.content && !live.failed && !live.meta) live.failed = "No answer came back. Try again.";
         if (live && live.failed && !live.content) live.content = "";
         busy = false; live = null; controller = null;
         saveChat(); setSendButton(); threadKey = ""; render();
@@ -387,7 +459,7 @@
       threadKey = "";
     } else if (e.type === "heal") {
       var idx = chat.indexOf(live);
-      chat.splice(idx, 0, { kind: "notice", tone: "warning", content: e.device + " stopped answering. The swarm moved its layers to the devices that are left and went on from where it was." });
+      chat.splice(idx, 0, { kind: "notice", tone: "warning", content: e.device + " stopped answering. The other devices took over its part, and the answer went on." });
       threadKey = ""; render();
     } else if (e.type === "done") {
       var parts = [];
@@ -423,6 +495,10 @@
       b.title = busy ? "Stop" : "Send";
     }
     b.disabled = !busy && (!$("field").value.trim() || !(status && status.model));
+    var f = $("field"), ready = !!(status && status.model);
+    f.disabled = !ready;
+    var ph = !status ? "Connecting…" : !ready ? "Choose a model first" : busy ? "Writing the answer…" : "Ask anything";
+    if (f.placeholder !== ph) f.placeholder = ph;
   }
 
   // The field grows with the text up to 120px, then scrolls. It shows no scroll bar before that.
@@ -453,7 +529,7 @@
     var body = $("sheet-body");
     if (!force && sheet.fixed) return; // dialogs that hold typed text draw once
     if (!force && body.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // do not redraw under typing
-    var fn = { device: deviceSheet, add: addSheet, models: modelsSheet, map: mapSheet, join: joinSheet, room: roomSheet }[sheet.kind];
+    var fn = { device: deviceSheet, devices: devicesSheet, add: devicesSheet, models: modelsSheet, map: devicesSheet, join: joinSheet, room: roomSheet }[sheet.kind];
     var r = fn();
     if (!r) { closeSheet(); return; }
     sheet.fixed = !!r.fixed;
@@ -499,15 +575,15 @@
       button(d.enabled ? "Stop Using This Device" : "Use This Device", { kind: "secondary", size: "md", onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { enabled: !d.enabled }).then(poll1).catch(alertErr); } }),
       d.kind === "local" ? null : button("Remove Device", { kind: "danger", size: "md", onclick: function () { api("/api/devices/" + encodeURIComponent(d.id), { remove: true }).then(function () { closeSheet(); poll1(); }).catch(alertErr); } })
     ]));
-    if (d.kind === "local") kids.push(el("p", { text: "This device runs the app. It keeps the model files and sends each word through the swarm." }));
-    return { label: d.kind === "local" ? "This device" : "Device in the swarm", title: d.name, kids: kids };
+    if (d.kind === "local") kids.push(el("p", { text: "This device runs the app. It keeps the model files and sends each word through the other devices." }));
+    return { label: d.kind === "local" ? "This device" : "Device", title: d.name, kids: kids };
   }
 
   function joinSheet() {
     var input = el("input", { class: "cds--text-input code-input", id: "room-code", placeholder: "K7Q2PM", maxlength: 9, autocomplete: "off",
       autocapitalize: "characters", autocorrect: "off", spellcheck: "false", "aria-describedby": "room-code-help" });
     var err = el("p", { class: "cds--form-requirement", id: "room-code-error", hidden: true });
-    var go = button("Join Room", { kind: "primary", size: "md", icon: "login", disabled: true });
+    var go = button("Join room", { kind: "primary", size: "md", icon: "login", disabled: true });
     var clean = function () { return input.value.toUpperCase().replace(/[\s-]/g, ""); };
     input.addEventListener("input", function () { go.disabled = !/^[A-Z0-9]{6}$/.test(clean()); err.hidden = true; input.removeAttribute("aria-invalid"); });
     var join = function () {
@@ -519,7 +595,7 @@
     go.addEventListener("click", join);
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") join(); });
     return { fixed: true, label: "Room", title: "Join a room", kids: [
-      el("p", { text: "Type the 6-character code that the host device shows. This device then lends its memory to the host. When you use this app yourself, this device comes first." }),
+      el("p", { text: "Type the 6-character code that the host device shows. This device then helps the host run its model. When you use this app yourself, this device comes first." }),
       el("div", {}, [el("label", { class: "cds--label", for: "room-code", text: "Room code" }), input,
         el("p", { class: "cds--helper", id: "room-code-help", text: "Letters and numbers. Spaces and dashes are ignored." }), err]),
       el("div", { class: "actions" }, [go])
@@ -533,29 +609,33 @@
     var kids = [
       el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]),
       group([el("h3", { text: "Another device with the app" }),
-        el("p", { text: "Open SwarmofHope on it, pick Join Room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
+        el("p", { text: "Open SwarmofHope on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
       group([el("h3", { text: "A computer with only the worker" }),
         el("p", { text: "Run this command on the computer. It finds this room on the network." }), snippet(j.room_worker || "")]),
       group([el("h3", { text: "Joined" }),
         (r.members || []).length ? el("div", { class: "list" }, r.members.map(function (n) { return el("div", { class: "item" }, [statusShape("online", "Online"), el("span", { class: "item__title", text: n })]); }))
           : el("p", { text: "No device has joined yet." })])
     ];
-    return { label: "Room", title: "Room " + r.code, kids: kids };
+    return { label: "Room", title: "How to join room " + r.code, kids: kids };
   }
 
-  function addSheet() {
+  function connectGroup() {
     var r = status.room, here = status.here !== false;
-    var kids = [];
+    var rows = [el("h3", { text: "Connect another device" })];
     if (r && r.role === "host") {
-      kids.push(group([el("h3", { text: "Join this room" }),
-        el("p", { text: "On the other device, open SwarmofHope, pick Join Room and type this code:" }),
-        el("p", { class: "room__code", text: r.code }),
-        el("p", { text: "On a computer with only the worker, run:" }), snippet(status.join.room_worker || "")]));
+      rows.push(el("p", { text: "On the other device, open SwarmofHope, click Join a room and type this code:" }));
+      rows.push(el("p", { class: "room__code", text: r.code }));
+      rows.push(el("p", { text: "On a computer with only the worker, run:" }));
+      rows.push(snippet(status.join.room_worker || ""));
     } else if (r) {
-      kids.push(notification("This device is in room " + r.code + ". Devices join the room on its host device.", "info"));
+      rows.push(notification("This device is in room " + r.code + ". Other devices join the room on its host.", "info"));
+    } else if (here) {
+      rows.push(el("p", { text: "A room lets other devices help run the model. Start a room here, then type its code on the other devices." }));
+      rows.push(el("div", { class: "actions" }, [
+        button("Start a room", { kind: "primary", size: "md", icon: "add", onclick: function () { createRoom(); } }),
+        button("Join a room", { kind: "tertiary", size: "md", icon: "login", onclick: function () { openSheet("join"); } })]));
     } else {
-      kids.push(notification("Devices join through a room. Make a room on this device, then type its code on the other devices.", "info", "No room yet"));
-      if (here) kids.push(el("div", { class: "actions" }, [button("Create Room", { kind: "primary", size: "md", icon: "add", onclick: function () { createRoom(); } })]));
+      rows.push(notification("Open SwarmofHope on the computer itself to start a room.", "info"));
     }
     var input = el("input", { class: "cds--text-input mono", id: "add-address", placeholder: "192.168.1.23:7100", autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url" });
     var err = el("p", { class: "cds--form-requirement", hidden: true });
@@ -564,14 +644,10 @@
         .catch(function (e) { err.textContent = e.message; err.hidden = false; input.setAttribute("aria-invalid", "true"); });
     };
     input.addEventListener("keydown", function (e) { if (e.key === "Enter") add(); });
-    kids.push(group([el("h3", { text: "Add by address" }),
-      el("p", { text: "If a worker does not show up by itself, type its address." }),
-      el("div", {}, [el("label", { class: "cds--label", for: "add-address", text: "Device address" }),
-        el("div", { class: "cds--field-row" }, [input, button("Add", { kind: "primary", size: "md", onclick: add })]), err])]));
-    kids.push(group([el("h3", { text: "Phones and tablets" }),
-      el("p", { text: "To use the app on a phone or tablet, open this link on it. It has the group code in it, so share it only with people you trust." }),
-      snippet((status.join.links || [])[0] || "No network address")]));
-    return { label: "Swarm", title: "Add a device", kids: kids };
+    rows.push(el("p", { text: "If a worker does not show up by itself, type its address." }));
+    rows.push(el("div", {}, [el("label", { class: "cds--label", for: "add-address", text: "Device address" }),
+      el("div", { class: "cds--field-row" }, [input, button("Add", { kind: "primary", size: "md", onclick: add })]), err]));
+    return group(rows);
   }
 
   function modelsSheet() {
@@ -600,7 +676,7 @@
     });
     var input = el("input", { class: "cds--text-input mono", id: "hf-repo", placeholder: "Qwen/Qwen2.5-0.5B-Instruct", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
     var rows = [el("h3", { text: "Download from Hugging Face" }),
-      el("p", { text: "The swarm holds the model in memory as 32-bit numbers, so it needs about 4 GB for each billion parameters, shared across the devices." }), dl,
+      el("p", { text: "The devices hold the model in memory as 32-bit numbers. This needs about 4 GB for each billion parameters, shared across the devices." }), dl,
       el("div", {}, [el("label", { class: "cds--label", for: "hf-repo", text: "Model (owner/name)" }),
         el("div", { class: "cds--field-row" }, [input, button("Download", { kind: "primary", size: "md", icon: "download", onclick: function () { api("/api/models/download", { repo: input.value.trim() }).then(poll1).catch(alertErr); } })])])];
     Object.keys(status.downloads).forEach(function (repo) {
@@ -613,12 +689,13 @@
     return { label: "Models", title: "Models", kids: kids };
   }
 
-  function mapSheet() {
+  function devicesSheet() {
     var m = status.model;
-    var kids = [];
+    var kids = [connectGroup()];
     var ds = chainOrPlanned();
+    var split = [el("h3", { text: "How the model is split" })];
     if (!m || !ds.length) {
-      kids.push(el("p", { text: m ? "The model is not shared out yet. It is shared out when you ask the first question." : "Add a model first." }));
+      split.push(el("p", { text: m ? "The model is split when you ask the first question." : "Choose a model first." }));
     } else {
       var bar = el("div", { class: "stagebar", role: "img", "aria-label": "How the layers are shared" });
       ds.forEach(function (d) { bar.appendChild(el("span", { style: "flex:" + (d.layers[1] - d.layers[0]), title: d.name + ", " + layersText(d) })); });
@@ -630,18 +707,18 @@
           el("span", { class: "hop__layers", text: layersText(d) + (d.layers[0] === 0 ? " + input" : "") + (d.layers[1] === m.layers ? " + output" : "") })
         ]));
       });
-      kids.push(group([el("p", { text: "Each word goes through these devices in order. Each one runs its layers of " + m.name + " and sends the result to the next." }), bar, pipe]));
+      split.push(el("p", { text: "Each word goes through these devices in order. Each one runs its part of " + m.name + " and sends the result to the next." }), bar, pipe);
     }
-    var seg = el("div", { class: "cds--content-switcher", role: "group", "aria-label": "How to share the model" }, ["spread", "fewest"].map(function (mode) {
-      return el("button", { type: "button", class: "cds--content-switcher-btn", "aria-pressed": status.mode === mode ? "true" : "false", text: mode === "spread" ? "Every Device" : "Fewest Devices",
-        onclick: function () { api("/api/settings", { mode: mode }).then(poll1); } });
+    var seg = el("div", { class: "cds--content-switcher", role: "group", "aria-label": "How to split the model" }, ["spread", "fewest"].map(function (mode) {
+      return el("button", { type: "button", class: "cds--content-switcher-btn", "aria-pressed": status.mode === mode ? "true" : "false",
+        text: mode === "spread" ? "Use every device" : "Use fewest devices",
+        onclick: function () { api("/api/settings", { mode: mode }).then(poll1).catch(alertErr); } });
     }));
-    var how = [el("h3", { text: "How to share the model" }), seg,
-      el("p", { text: status.mode === "spread" ? "Every device that lends memory holds a part. This lets the swarm run models that no single device can hold." :
-        "The model goes on as few devices as it fits on. Fewer hops make each answer faster." })];
-    if (status.plan_error) how.push(notification(status.plan_error, "error"));
-    how.push(el("div", { class: "actions" }, [button("Share Out Again", { kind: "tertiary", size: "md", icon: "renew", disabled: busy, onclick: function () { api("/api/plan", {}).then(poll1); } })]));
-    kids.push(group(how));
+    split.push(seg, el("p", { text: status.mode === "spread" ? "Every device holds a part. This runs bigger models than one device can hold." :
+      "The model goes on as few devices as it fits on. This gives faster answers." }));
+    if (status.plan_error) split.push(notification(status.plan_error, "error"));
+    split.push(el("div", { class: "actions" }, [button("Split again", { kind: "tertiary", size: "md", icon: "renew", disabled: busy, onclick: function () { api("/api/plan", {}).then(poll1).catch(alertErr); } })]));
+    kids.push(group(split));
     var ev = (status.events || []).slice(-6).reverse();
     if (ev.length) {
       kids.push(group([el("h3", { text: "Recent" }), el("div", { class: "list" }, ev.map(function (e) {
@@ -649,17 +726,17 @@
         return el("div", { class: "item" }, [el("div", { class: "item__text" }, [el("span", { class: "item__sub", text: t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }), el("span", { class: "item__title", text: e.text })])]);
       }))]));
     }
-    return { label: "Swarm", title: "Swarm map", kids: kids };
+    return { label: "SwarmofHope", title: "Devices", kids: kids };
   }
 
-  function alertErr(e) { window.alert(e.message); }
-  function poll1() { return api("/api/status").then(function (s) { status = s; render(); }); }
+  function alertErr(e) { toast(e.message, "error"); }
+  function poll1() { return api("/api/status").then(function (s) { notice(s); status = s; render(); }); }
 
   // ---------------------------------------------------------------- wiring
   $("open-side").appendChild(icon("menu", 20));
-  $("open-models").appendChild(icon("machine-learning-model", 20));
-  $("open-map").appendChild(icon("flow", 20));
-  $("new-chat").appendChild(icon("add-comment", 20));
+  [["open-models", "machine-learning-model"], ["open-map", "flow"], ["new-chat", "add-comment"]].forEach(function (x) {
+    $(x[0]).insertBefore(icon(x[1], 20), $(x[0]).firstChild);
+  });
   $("add-device").appendChild(icon("add", 16));
   $("sheet-layer").querySelector("[data-close]").appendChild(icon("close", 20));
   setSendButton();
@@ -672,15 +749,15 @@
   $("open-side").addEventListener("click", function () { setSide(!$("app").classList.contains("side-open")); });
   $("scrim").addEventListener("click", function () { setSide(false); });
   $("side").addEventListener("click", function (e) { if (e.target.closest(".cds--side-nav__link, #add-device, .closes-side")) setSide(false); });
-  $("add-device").addEventListener("click", function () { openSheet("add"); });
+  $("add-device").addEventListener("click", function () { openSheet("devices"); });
   $("open-models").addEventListener("click", function () { openSheet("models"); });
-  $("open-map").addEventListener("click", function () { openSheet("map"); });
+  $("open-map").addEventListener("click", function () { openSheet("devices"); });
   $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; saveChat(); threadKey = ""; render(); $("field").focus(); });
   $("sheet-layer").addEventListener("click", function (e) { if (e.target === this || e.target.closest("[data-close]")) closeSheet(); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { if (sheet) closeSheet(); else setSide(false); }
     if ((e.metaKey || e.ctrlKey) && e.key === "n" && !e.shiftKey && !e.altKey) { e.preventDefault(); $("new-chat").click(); }
-    if ((e.metaKey || e.ctrlKey) && e.key === "i") { e.preventDefault(); openSheet("map"); }
+    if ((e.metaKey || e.ctrlKey) && e.key === "i") { e.preventDefault(); openSheet("devices"); }
   });
   var field = $("field"), composer = $("composer");
   field.addEventListener("focus", function () { composer.classList.add("is-focused"); });

@@ -29,6 +29,7 @@ import html
 import json
 import mimetypes
 import os
+import sys
 import threading
 import time
 import urllib.parse
@@ -149,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(401, _locked_page(), "text/html; charset=utf-8")
             if path.startswith("/static/") or path in ("/manifest.webmanifest", "/sw.js"):
                 return self._static(path)
-            return self._refuse("This device needs the group link. Open the link that the app shows.")
+            return self._refuse("This device needs the phone link. Open the link under Use on a phone in the app.")
         if "code" in urllib.parse.parse_qs(url.query) and not self._local():
             # remember the code in a cookie, then drop it from the address bar
             return self._send(303, b"", "text/plain", {
@@ -159,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
             st = self.coord.status()
             st["join"] = self._join_info()
             st["here"] = self._local()  # the browser runs on this device: it may create, join or leave a room
+            if st["here"]:
+                self.coord.last_local_poll = time.time()  # the desktop launcher stops when no page polls
             st["suggested"] = hub.SUGGESTED
             st["version"] = __version__
             return self._json(st)
@@ -477,13 +480,14 @@ def _locked_page() -> bytes:
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
             "<title>SwarmofHope</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
             "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>SwarmofHope</h1>"
-            "<p>This swarm is private. Open the link that the app shows on the coordinator, "
-            "or scan its code. The link has the group code in it.</p></main>" + _THEME + "</body>").encode()
+            "<p>This app is private. On the computer that runs SwarmofHope, open the side panel, "
+            "find Use on a phone, and open that link on this device.</p></main>" + _THEME + "</body>").encode()
 
 
 class AppServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets a second server take a port that is in use, so leave it off there.
+    allow_reuse_address = sys.platform != "win32"
 
     def __init__(self, addr, coord: Coordinator):
         super().__init__(addr, Handler)

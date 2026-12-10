@@ -1,7 +1,8 @@
 """Command line.
 
-    swarmofhope                      start the app (coordinator + web app) and open it
-    swarmofhope app --no-browser     the same, without opening a browser
+    swarmofhope                      start the app and open it in its own window
+    swarmofhope app --browser        the same, in the default browser
+    swarmofhope app --no-window      the same, with no window (for servers; Ctrl+C stops it)
     swarmofhope worker               lend this device to a swarm (phones, laptops, desktops)
     swarmofhope download Qwen/Qwen2.5-0.5B-Instruct
     swarmofhope selftest             check this install with a tiny built-in model
@@ -14,30 +15,44 @@ import argparse
 import os
 import sys
 import time
-import webbrowser
 
 
-def app_main(argv: list[str]) -> None:
-    from . import __version__, sysinfo
-    from .coordinator import Coordinator
-    from .server import DEFAULT_HTTP_PORT, serve
+def app_main(argv: list[str]) -> int:
+    from . import __version__, desktop, sysinfo
 
-    ap = argparse.ArgumentParser(prog="swarmofhope app", description="Start the SwarmofHope app on this device.")
-    ap.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT)
+    ap = argparse.ArgumentParser(prog="swarmofhope app", description="Start the SwarmofHope app on this device and open its window.")
+    ap.add_argument("--port", type=int, default=0, help="web port (default 8470)")
     ap.add_argument("--host", default="0.0.0.0", help="0.0.0.0 lets phones and tablets on this network open the app")
-    ap.add_argument("--models", default=os.path.join(sysinfo.data_dir(), "models"))
-    ap.add_argument("--code", default=os.environ.get("SWARMOFHOPE_CODE", ""), help="group code (default: a new one)")
-    ap.add_argument("--no-lend", action="store_true", help="do not hold layers on this device")
+    ap.add_argument("--models", default=os.environ.get("SWARMOFHOPE_MODELS") or os.path.join(sysinfo.data_dir(), "models"))
+    ap.add_argument("--code", default=os.environ.get("SWARMOFHOPE_CODE", ""), help="phone link code (default: a saved one)")
+    ap.add_argument("--no-lend", action="store_true", help="do not hold a part of the model on this device")
     ap.add_argument("--new-room", action="store_true", help="open a new room: other devices join with its code")
     ap.add_argument("--room", default="", help="join the room with this code (6 letters and digits)")
     ap.add_argument("--leave-room", action="store_true", help="leave the room and run models alone")
     ap.add_argument("--max-mem", type=float, default=0, help="most memory this device lends, in GB")
-    ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("--browser", action="store_true", help="open the app in the default browser, not in its own window")
+    ap.add_argument("--no-window", action="store_true", help="open nothing; keep running until Ctrl+C (for servers)")
+    ap.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # old name of --no-window
     args = ap.parse_args(argv)
+    mode = "none" if (args.no_window or args.no_browser) else "browser" if args.browser else "auto"
+
+    # One app per device: a second launch opens a window on the app that runs.
+    running = desktop.running_app(([args.port] if args.port else None))
+    if running:
+        if args.room or args.new_room or args.leave_room or args.port or any(x.startswith("--code") for x in argv):
+            print(f"SwarmofHope already runs at {running}. Stop it first to use these options.", file=sys.stderr)
+            return 1
+        print(f"SwarmofHope already runs at {running}", flush=True)
+        desktop.open_window(running, mode)
+        return 0
+
+    from .coordinator import Coordinator
+    from .server import DEFAULT_HTTP_PORT, serve
+
     code = args.code or _saved_code()
     coord = Coordinator(args.models, code=code, lend_local=not args.no_lend, local_max_mem=int(args.max_mem * 2**30),
                         state_dir=sysinfo.data_dir())
-    srv = serve(coord, args.host, args.port)
+    srv = serve(coord, args.host, args.port or DEFAULT_HTTP_PORT)
     coord.start()
     try:
         if args.leave_room:
@@ -47,8 +62,10 @@ def app_main(argv: list[str]) -> None:
         elif args.room:
             coord.join_room(args.room)
     except ValueError as e:
+        coord.stop()
         ap.error(str(e))
     port = srv.server_address[1]
+    desktop.write_state(port)
     url = f"http://127.0.0.1:{port}/"
     print(f"SwarmofHope {__version__} is running: {url}", flush=True)
     for ip in sysinfo.lan_addresses():
@@ -60,16 +77,24 @@ def app_main(argv: list[str]) -> None:
         print(f"  room {room['code']} is open. On other devices on this network, enter this code in the app,")
         print(f"  or run: swarmofhope worker --room {room['code']}")
     elif room:
-        print(f"  this device is in room {room['code']}: it lends its memory to the room host.")
+        print(f"  this device is in room {room['code']}: it helps the room host run its model.")
     else:
         print("  no room: this device runs models alone. Use --new-room to let other devices join.")
-    if not args.no_browser:
-        webbrowser.open(url)
     try:
-        while True:
-            time.sleep(3600)
+        how = desktop.open_window(url, mode)
+        if how in ("app-browser", "browser"):
+            print("  The app stops a minute after you close its window.", flush=True)
+            desktop.wait_for_pages(coord)
+        elif how == "none":
+            print("  Press Ctrl+C to stop.", flush=True)
+            while True:
+                time.sleep(3600)
     except KeyboardInterrupt:
+        pass
+    finally:
+        desktop.clear_state()
         coord.stop()
+    return 0
 
 
 def _saved_code() -> str:
@@ -120,7 +145,7 @@ def main() -> None:
     cmd = argv[0] if argv and not argv[0].startswith("-") else "app"
     rest = argv[1:] if argv and not argv[0].startswith("-") else argv
     if cmd == "app":
-        app_main(rest)
+        sys.exit(app_main(rest))
     elif cmd == "worker":
         from .worker import main as m
         m(rest)

@@ -25,7 +25,7 @@ body { overflow: hidden; }
 
 /* ---------------------------------------------------------------- side nav */
 .side { padding-bottom: env(safe-area-inset-bottom); top: calc(48px + env(safe-area-inset-top)); }
-.devices { border-top: 1px solid var(--cds-border-subtle-00); }
+.devices { }
 .devices .cds--side-nav__link { align-items: flex-start; }
 .devices .cds--status__shape { margin-top: 6px; }
 .row__text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
@@ -36,9 +36,11 @@ body { overflow: hidden; }
 .row__track { display: block; height: 2px; margin-top: var(--cds-spacing-03); background: var(--cds-layer-accent-01); }
 .row__fill { display: block; height: 100%; background: var(--cds-interactive); }
 .empty-side { padding: var(--cds-spacing-03) var(--cds-spacing-05) var(--cds-spacing-05); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
-.side__add { border-top: 1px solid var(--cds-border-subtle-00); border-bottom: 1px solid var(--cds-border-subtle-00); }
+.side__add { padding-bottom: var(--cds-spacing-03); }
+.room { border-top: 1px solid var(--cds-border-subtle-00); }
 .identity { display: flex; flex-direction: column; margin-top: auto; padding: var(--cds-spacing-05); }
 .identity .cds--label { margin-bottom: var(--cds-spacing-02); }
+.identity__help { margin-bottom: var(--cds-spacing-03); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
 .identity__link { font-family: var(--font-mono); font-size: var(--type-caption-size); line-height: 16px; color: var(--cds-text-primary); overflow-wrap: anywhere; user-select: all; }
 .identity .cds--btn { margin-top: var(--cds-spacing-03); align-self: flex-start; }
 
@@ -161,10 +163,33 @@ body.locked { display: grid; place-items: center; min-height: 100vh; padding: va
 .locked__title { margin: 0; font-family: var(--font-display); font-weight: 500; font-size: var(--type-display-size); line-height: var(--type-display-line); }
 .locked p { margin: 0; color: var(--cds-text-secondary); }
 
+/* ---------------------------------------------------------------- labeled header buttons */
+.cds--header__action.header__labeled { display: inline-flex; align-items: center; gap: var(--cds-spacing-03); width: auto; padding: 0 var(--cds-spacing-05);
+  font-size: var(--type-body-size); line-height: 18px; color: var(--cds-text-primary); white-space: nowrap; }
+.header__label { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------------------------------------------------------------- start list */
+.start { width: 100%; max-width: 34rem; }
+.start .cds--progress-bar { width: 100%; max-width: 28rem; }
+.start .cds--inline-notification { max-width: 28rem; }
+.examples { display: flex; flex-direction: column; align-items: stretch; gap: var(--cds-spacing-03); width: 100%; max-width: 28rem; }
+.examples .cds--btn { max-width: none; width: 100%; text-align: left; white-space: normal; height: auto; min-height: 48px; }
+
+/* ---------------------------------------------------------------- toasts */
+.toasts { position: fixed; z-index: 9500; top: calc(48px + env(safe-area-inset-top) + var(--cds-spacing-05)); right: var(--cds-spacing-05);
+  display: flex; flex-direction: column; gap: var(--cds-spacing-03); width: min(22rem, calc(100vw - 2 * var(--cds-spacing-05))); pointer-events: none; }
+.toasts > * { pointer-events: auto; }
+
+/* ---------------------------------------------------------------- side nav sections */
+.side__section { border-top: 1px solid var(--cds-border-subtle-00); }
+
 /* ---------------------------------------------------------------- phone */
 .scrim { position: fixed; inset: 0; z-index: 6999; background: var(--cds-overlay); }
 @media (max-width: 719px) {
   .cds--header__menu-btn { display: inline-grid; }
+  .cds--header__action.header__labeled { width: 48px; padding: 0; justify-content: center; }
+  .header__label { display: none; }
+  .toasts { top: calc(48px + env(safe-area-inset-top) + var(--cds-spacing-03)); right: var(--cds-spacing-03); width: calc(100vw - 2 * var(--cds-spacing-03)); }
   .cds--header__name { display: none; }
   .bar__titles { padding-left: var(--cds-spacing-03); }
   .side { width: min(320px, 86vw); transform: translateX(-100%); visibility: hidden;

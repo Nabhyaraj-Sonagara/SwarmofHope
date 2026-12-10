@@ -27,22 +27,24 @@
       <div class="bar__subtitle" id="subtitle">Connecting…</div>
     </div>
     <div class="cds--header__global">
-      <button type="button" class="cds--header__action" id="open-models" aria-label="Models" title="Models"></button>
-      <button type="button" class="cds--header__action" id="open-map" aria-label="Swarm map" title="Swarm map"></button>
-      <button type="button" class="cds--header__action" id="new-chat" aria-label="New chat" title="New chat"></button>
+      <button type="button" class="cds--header__action header__labeled" id="open-models" aria-label="Choose a model" title="Choose a model"><span class="header__label" id="models-label">Choose a model</span></button>
+      <button type="button" class="cds--header__action header__labeled" id="open-map" aria-label="Devices" title="Devices"><span class="header__label" id="map-label">Devices</span></button>
+      <button type="button" class="cds--header__action header__labeled" id="new-chat" aria-label="New chat" title="New chat"><span class="header__label">New chat</span></button>
     </div>
   </header>
 
   <div class="scrim" id="scrim" hidden></div>
+  <div class="toasts" id="toasts" aria-live="polite" aria-relevant="additions"></div>
 
-  <aside class="cds--side-nav side" id="side" aria-label="Room and devices">
-    <section class="room" id="room" aria-label="Room"></section>
-    <nav class="devices" id="devices" aria-label="Devices"></nav>
+  <aside class="cds--side-nav side" id="side" aria-label="Devices and room">
+    <nav class="devices" id="devices" aria-label="Your devices"></nav>
     <div class="side__add">
-      <button type="button" class="cds--btn cds--btn--ghost cds--btn--neutral cds--btn--full" id="add-device">Add Device…</button>
+      <button type="button" class="cds--btn cds--btn--ghost cds--btn--neutral cds--btn--full" id="add-device">Add a device</button>
     </div>
+    <section class="room" id="room" aria-label="Room"></section>
     <div class="identity" id="identity">
-      <span class="cds--label">Group link for phones and tablets</span>
+      <span class="cds--label">Use on a phone</span>
+      <span class="identity__help">Open this link on a phone or tablet on the same Wi-Fi.</span>
       <span class="identity__link" id="join-link">…</span>
     </div>
   </aside>
@@ -52,7 +54,7 @@
     <div class="footer">
       <form class="composer" id="composer">
         <label class="cds--visually-hidden" for="field">Message</label>
-        <textarea class="composer__field" id="field" rows="1" placeholder="Ask the swarm" enterkeyhint="send"></textarea>
+        <textarea class="composer__field" id="field" rows="1" placeholder="Ask anything" enterkeyhint="send"></textarea>
         <button type="submit" class="cds--btn cds--btn--primary cds--btn--icon-only composer__send" id="send" aria-label="Send" title="Send" disabled></button>
       </form>
       <p class="footer__note">Answers stay on this network.</p>

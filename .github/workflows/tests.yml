@@ -20,9 +20,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[app]"
+      - run: python -m pip install ".[desktop]"
+      - name: The desktop extra installs pywebview
+        run: python -c "import webview; print('pywebview', webview.__version__ if hasattr(webview, '__version__') else 'ok')"
       - name: Self test (2 devices, same answer as 1 device)
         run: swarmofhope selftest
+      - name: Desktop launcher (window choice, one app per device)
+        run: python -m tests.test_desktop
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)
         if: runner.os != 'Windows'
         run: python -m tests.test_app

@@ -46,6 +46,7 @@ def main() -> None:
     draw(512).save(os.path.join(OUT, "icon-512.png"))
     draw(192).save(os.path.join(OUT, "icon-192.png"))
     draw(180).convert("RGB").save(os.path.join(OUT, "apple-touch-icon.png"))
+    draw(256).save(os.path.join(OUT, "icon.ico"), sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])  # Windows shortcut
     print("wrote icons to", OUT)
 
 
