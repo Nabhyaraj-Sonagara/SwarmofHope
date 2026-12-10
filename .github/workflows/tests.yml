@@ -35,7 +35,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install ".[app]" playwright
-      - name: Screenshots at desktop, tablet and phone sizes (light and dark)
+      - name: Screenshots at desktop, tablet and phone sizes (light theme)
         run: python tools/ui_screens.py screens
       - uses: actions/upload-artifact@v4
         if: always()

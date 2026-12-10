@@ -79,19 +79,19 @@ From another device, send the group code as `Authorization: Bearer <code>`.
 
 ## Design
 
-The interface uses the Iris design system (tokens and components in `design/iris/`, built into `swarmofhope/web/` by `tools/build_web_assets.py`). One web app serves desktop, tablet and phone:
+The interface blends two design systems. IBM Carbon gives the structure: header, side panel, 8px grid, square controls, IBM Plex type and the light Gray 10 theme. Iris gives the identity: the mark, the violet accent, the prism spectrum and Cormorant titles. The tokens are in `design/blend/tokens.json` and `design/iris/`, and `tools/build_web_assets.py` builds them into `swarmofhope/web/tokens.css`. The components are in `swarmofhope/web/ui.css`. One web app serves desktop, tablet and phone:
 
-- Desktop (1024 px and wider): sidebar with devices, chat in the main pane.
-- Tablet (720 to 1023 px): narrower sidebar, sheets for settings.
-- Phone (below 720 px): the device list is a drawer, and settings open as bottom sheets.
+- Desktop (1056 px and wider): device panel on the left, chat in the main area.
+- Tablet (720 to 1055 px): a narrower device panel.
+- Phone (below 720 px): the device list is a drawer under the menu button, and dialogs open from the bottom.
 
-It follows the system light, dark and increased-contrast settings.
+The app has a light theme only.
 
 ## Security
 
 - v1 is for trusted groups: your own devices and people you vouch for. Any device that holds layers can read the text that passes through it.
 - Devices other than this one need the group code. The group link sets it once as a cookie.
-- The app refuses requests from other web sites (Origin check) and allows no inline script (Content Security Policy).
+- The app refuses requests from other web sites (Origin check) and allows no inline script or style (Content Security Policy).
 - Traffic between devices is not encrypted yet. Use it only on a network you trust.
 
 ## Tests

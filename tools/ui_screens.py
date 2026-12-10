@@ -1,10 +1,12 @@
-"""Take screenshots of the web app at desktop, tablet and phone sizes, in light and dark.
+"""Take screenshots of the web app at desktop, tablet and phone sizes (the app is light only).
 
 Used by CI (the GitHub runner has Chrome). It starts the app with a tiny test model
 and two in-process workers, asks one question, then saves PNG files.
 
     pip install playwright
-    python tools/ui_screens.py out/      # uses the installed Chrome (channel="chrome")
+    python tools/ui_screens.py out/                  # uses the installed Chrome (channel="chrome")
+    PW_CHANNEL= python tools/ui_screens.py out/      # uses Playwright's own Chromium
+    PW_CHANNEL= PW_EXECUTABLE=/path/to/chromium python tools/ui_screens.py out/
 """
 from __future__ import annotations
 
@@ -76,8 +78,9 @@ def main(out: str) -> int:
     url = start_swarm()
     errors: list[str] = []
     with sync_playwright() as p:
-        browser = p.chromium.launch(channel=os.environ.get("PW_CHANNEL", "chrome"))
-        for scheme in ("light", "dark"):
+        browser = p.chromium.launch(channel=os.environ.get("PW_CHANNEL", "chrome") or None,
+                                    executable_path=os.environ.get("PW_EXECUTABLE") or None)
+        for scheme in ("light",):
             for label, (w, h, mobile) in SIZES.items():
                 ctx = browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme,
                                           is_mobile=mobile, has_touch=mobile, device_scale_factor=2)

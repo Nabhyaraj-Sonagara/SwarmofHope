@@ -51,7 +51,7 @@ The weak spots are thread safety in the coordinator, bad input reaching the samp
 | M5 | `server.py` `_given_code` | The group code is accepted in `?code=`. The redirect strips it, but the first request still lands in browser history, proxy logs and the `Referer` of anything loaded before the redirect. | **Open**: keep it (it makes phone join links work), but add `Referrer-Policy: no-referrer` and document that the link is a secret. |
 | M6 | `server.py` `/api/join` | Any code holder can register any port on their own IP. That is acceptable within a trusted group, but it lets one member point the coordinator at a non-worker service, which then gets heartbeats every second. | **Open**: check the `info` reply's shape before marking the device online. |
 | M7 | `server.py` `_local()` | Every request from 127.0.0.1 skips the group code. On a shared machine, any local user or process can drive the app and download weights. The Origin check stops browser-based attacks, but not a local process. | **Open**: acceptable for v1. Note it in the README. |
-| M8 | `server.py` CSP | `style-src 'unsafe-inline'` is needed only because `app.js` sets `style="width:…"` attributes. | **Open**: set widths through `element.style`, which CSP allows, and drop `'unsafe-inline'`. |
+| M8 | `server.py` CSP | `style-src 'unsafe-inline'` was needed only because `app.js` set `style="width:…"` attributes. | **Fixed** with the UI redo: styles are set through `element.style`, and the CSP is now `style-src 'self'`. |
 | M9 | `coordinator.py` `ensure_ready` | It holds `gen_lock` for the whole plan and load, which can take up to 1800 s. During that time every other chat request blocks with no feedback. | **Open**: return "loading" quickly to callers other than the first. |
 
 ## Low

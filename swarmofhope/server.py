@@ -160,7 +160,7 @@ class Handler(BaseHTTPRequestHandler):
             ctype += "; charset=utf-8"
         extra = {"Cache-Control": "no-cache"}
         if full.endswith(".html"):
-            extra["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+            extra["Content-Security-Policy"] = ("default-src 'self'; img-src 'self' data:; style-src 'self'; "
                                                 "font-src 'self'; connect-src 'self'; frame-ancestors 'none'")
         self._send(200, body, ctype, extra)
 
@@ -399,11 +399,12 @@ def _download(c: Coordinator, repo: str) -> None:
 
 def _locked_page() -> bytes:
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>SwarmofHope</title><link rel=stylesheet href=/static/tokens.css><link rel=stylesheet href=/static/iris.css>"
-            "<link rel=stylesheet href=/static/app.css><body class='ir-root locked'><main class=locked__card>"
-            "<img src=/static/icons/iris-mark.svg width=56 height=56 alt=''><h1 class=locked__title>SwarmofHope</h1>"
-            "<p>This swarm is private. Open the link that the app shows on the coordinator, "
-            "or scan its code. The link has the group code in it.</p></main></body>").encode()
+            "<meta name=color-scheme content=light><title>SwarmofHope</title>"
+            "<link rel=stylesheet href=/static/tokens.css><link rel=stylesheet href=/static/ui.css>"
+            "<body class=locked><main class=locked__card>"
+            "<img src=/static/icons/iris-mark.svg width=48 height=48 alt=''><h1 class=locked__title>This swarm is private</h1>"
+            "<p>Open the link that the app shows on the coordinator, under <b>Group link for phones and tablets</b>. "
+            "The link has the group code in it.</p></main></body>").encode()
 
 
 class AppServer(ThreadingHTTPServer):

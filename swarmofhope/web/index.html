@@ -3,9 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#15161b" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#ffffff">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="SwarmofHope">
@@ -14,60 +13,67 @@
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/static/icons/iris-mark.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<link rel="preload" href="/static/fonts/ibm-plex-sans-400-latin1.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/static/tokens.css">
-<link rel="stylesheet" href="/static/iris.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/ui.css">
 </head>
-<body class="ir-root">
-<div class="ir-window app" id="app">
-  <div class="scrim" id="scrim" hidden></div>
+<body>
+<div class="app" id="app">
+  <header class="header" aria-label="SwarmofHope">
+    <button type="button" class="header__action only-narrow" id="open-side" aria-label="Show devices" title="Show devices" aria-expanded="false" aria-controls="side"></button>
+    <span class="header__brand">
+      <img src="/static/icons/iris-mark.svg" width="24" height="24" alt="">
+      <span class="header__name">SwarmofHope</span>
+    </span>
+    <span class="header__divider" aria-hidden="true"></span>
+    <div class="header__context">
+      <span class="header__title" id="title">No model</span>
+      <span class="header__subtitle" id="subtitle">Connecting…</span>
+    </div>
+    <nav class="header__actions" aria-label="Actions">
+      <button type="button" class="header__action" id="open-models" aria-label="Models" title="Models"></button>
+      <button type="button" class="header__action" id="open-map" aria-label="Swarm map (Ctrl+I)" title="Swarm map (Ctrl+I)"></button>
+      <button type="button" class="header__action" id="new-chat" aria-label="New chat (Ctrl+N)" title="New chat (Ctrl+N)"></button>
+    </nav>
+  </header>
+  <div class="prism-rule" aria-hidden="true"></div>
 
-  <aside class="ir-window__side ir-glass side" id="side" aria-label="Devices">
-    <div class="brand">
-      <img src="/static/icons/iris-mark.svg" width="26" height="26" alt="">
-      <span class="brand__name">SwarmofHope</span>
-    </div>
-    <nav class="ir-window__sidebar" id="devices"></nav>
-    <div class="side__add">
-      <button type="button" class="ir-btn ir-btn--glass" id="add-device"><svg class="ir-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14"/><path d="M5 12h14"/></svg>Add Device…</button>
-    </div>
-    <div class="ir-identity" id="identity">
-      <span class="ir-identity__label">Group link for phones and tablets</span>
-      <span class="ir-identity__mac" id="join-link">…</span>
+  <div class="scrim" id="scrim"></div>
+  <aside class="side" id="side" aria-label="Devices">
+    <div class="side__scroll" id="devices"></div>
+    <div class="side__foot">
+      <button type="button" class="btn btn--tertiary btn--full" id="add-device">Add device</button>
+      <div id="identity">
+        <div class="join__label">Group link for phones and tablets</div>
+        <div class="join__row"><span class="join__link" id="join-link">…</span></div>
+      </div>
     </div>
   </aside>
 
-  <main class="ir-window__main main">
-    <header class="ir-window__bar bar">
-      <button type="button" class="ir-iconbtn ir-iconbtn--glass only-narrow" id="open-side" aria-label="Show devices" title="Show devices"></button>
-      <div class="ir-window__titles">
-        <div class="ir-window__title" id="title">SwarmofHope</div>
-        <div class="ir-window__subtitle" id="subtitle">Connecting…</div>
-      </div>
-      <div class="ir-glass ir-glass--strong ir-shape--capsule ir-window__tools">
-        <button type="button" class="ir-iconbtn" id="open-models" aria-label="Models" title="Models"></button>
-        <button type="button" class="ir-iconbtn" id="open-map" aria-label="Swarm map" title="Swarm map"></button>
-        <button type="button" class="ir-iconbtn" id="new-chat" aria-label="New chat" title="New chat"></button>
-      </div>
-    </header>
-    <div class="ir-window__content thread" id="thread" aria-live="polite"></div>
-    <div class="ir-window__footer footer">
-      <form class="ir-glass ir-glass--strong ir-shape--capsule ir-composer composer" id="composer">
-        <textarea class="ir-composer__field" id="field" rows="1" placeholder="Ask the swarm" aria-label="Message"></textarea>
-        <button type="submit" class="ir-iconbtn ir-iconbtn--accent" id="send" aria-label="Send" title="Send" disabled></button>
+  <main class="main">
+    <div class="thread" id="thread" aria-live="polite"></div>
+    <div class="footer">
+      <form class="composer" id="composer">
+        <label class="sr-only" for="field">Message</label>
+        <textarea class="composer__field" id="field" rows="1" placeholder="Ask the swarm"></textarea>
+        <button type="submit" class="btn btn--primary composer__send" id="send" aria-label="Send" title="Send" disabled></button>
       </form>
+      <div class="composer__hint">Enter to send · Shift+Enter for a new line · Answers stay on this network</div>
     </div>
   </main>
 </div>
 
-<div class="sheet-layer" id="sheet-layer" hidden>
-  <div class="sheet-scrim" data-close></div>
-  <section class="ir-glass ir-glass--strong ir-shape--sheet sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
-    <header class="sheet__head">
-      <h2 class="sheet__title" id="sheet-title"></h2>
-      <button type="button" class="ir-iconbtn" data-close aria-label="Close" title="Close"></button>
+<div class="modal-layer" id="sheet-layer" hidden>
+  <div class="modal-scrim" data-close></div>
+  <section class="modal sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+    <header class="modal__head">
+      <div class="modal__titles">
+        <span class="modal__label" id="sheet-label">SwarmofHope</span>
+        <h2 class="modal__title" id="sheet-title"></h2>
+      </div>
+      <button type="button" class="header__action modal__close" data-close aria-label="Close" title="Close"></button>
     </header>
-    <div class="sheet__body" id="sheet-body"></div>
+    <div class="modal__body" id="sheet-body"></div>
   </section>
 </div>
 
