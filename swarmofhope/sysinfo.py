@@ -152,3 +152,186 @@ def lan_addresses() -> list[str]:
     out = out or ["127.0.0.1"]
     _LAN_CACHE = (now, out)
     return list(out)
+
+
+# ---------------------------------------------------------------------------- power, load and heat
+POWER_CACHE_S = 10.0
+_POWER: dict = {"t": 0.0, "value": None}
+_CPU_PREV: dict = {}
+
+
+def _read(path: str) -> str:
+    try:
+        with open(path) as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _battery_linux() -> tuple:
+    """(percent, charging) from /sys/class/power_supply, or (None, None) when there is no battery."""
+    base = "/sys/class/power_supply"
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        names = []
+    on_ac = None
+    for n in names:
+        kind = _read(os.path.join(base, n, "type")).lower()
+        if kind == "mains" and _read(os.path.join(base, n, "online")) == "1":
+            on_ac = True
+    for n in names:
+        kind = _read(os.path.join(base, n, "type")).lower()
+        cap = _read(os.path.join(base, n, "capacity"))
+        if kind == "battery" and cap.isdigit():
+            status = _read(os.path.join(base, n, "status")).lower()
+            charging = status in ("charging", "full") or (on_ac is True and status != "discharging")
+            return int(cap), charging
+    if "TERMUX_VERSION" in os.environ:  # Android 8+ hides /sys from apps; Termux:API can tell
+        try:
+            import json
+            import shutil
+            import subprocess
+
+            if shutil.which("termux-battery-status"):
+                out = subprocess.run(["termux-battery-status"], capture_output=True, text=True, timeout=5).stdout
+                b = json.loads(out)
+                return int(b["percentage"]), str(b.get("status", "")).upper() in ("CHARGING", "FULL")
+        except Exception:
+            pass
+    return None, None
+
+
+def _battery_mac() -> tuple:
+    import subprocess
+
+    try:
+        out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return None, None
+    for line in out.splitlines():
+        if "InternalBattery" in line and "%" in line:
+            pct = line.split("\t")[-1].split("%")[0].strip().split()[-1]
+            state = line.split(";")[1].strip().lower() if ";" in line else ""
+            on_ac = "'AC Power'" in out
+            charging = state in ("charging", "charged", "finishing charge") or (on_ac and state != "discharging")
+            try:
+                return int(pct), charging
+            except ValueError:
+                return None, None
+    return None, None  # a desktop Mac: no battery
+
+
+def _battery_windows() -> tuple:
+    try:
+        import ctypes
+
+        class SPS(ctypes.Structure):
+            _fields_ = [("ac", ctypes.c_ubyte), ("flag", ctypes.c_ubyte), ("pct", ctypes.c_ubyte),
+                        ("saver", ctypes.c_ubyte), ("life", ctypes.c_ulong), ("full", ctypes.c_ulong)]
+        s = SPS()
+        if not ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+            return None, None
+        if s.flag & 128 or s.pct == 255:  # 128: no system battery
+            return None, None
+        return int(s.pct), s.ac == 1
+    except Exception:
+        return None, None
+
+
+def _cpu_times() -> tuple:
+    """(busy, total) CPU time of the whole system, in any unit; (None, None) if unknown."""
+    if os.path.exists("/proc/stat"):
+        line = _read("/proc/stat").split("\n", 1)[0]
+        parts = line.split()
+        if parts and parts[0] == "cpu":
+            v = [int(x) for x in parts[1:]]
+            idle = v[3] + (v[4] if len(v) > 4 else 0)
+            return sum(v) - idle, sum(v)
+    if platform.system() == "Windows":
+        try:
+            import ctypes
+
+            idle, kernel, user = (ctypes.c_ulonglong() for _ in range(3))
+            if ctypes.windll.kernel32.GetSystemTimes(ctypes.byref(idle), ctypes.byref(kernel), ctypes.byref(user)):
+                total = kernel.value + user.value  # kernel time includes idle time
+                return total - idle.value, total
+        except Exception:
+            pass
+    return None, None
+
+
+def other_load() -> float | None:
+    """How busy the CPUs are with work that is not this app, from 0 (free) to 1 (full).
+
+    The swarm's own compute is not counted, so a device does not lose layers only because
+    it works for the swarm.
+    """
+    now = time.monotonic()
+    own = time.process_time()
+    busy, total = _cpu_times()
+    prev = dict(_CPU_PREV)
+    _CPU_PREV.update(t=now, own=own, busy=busy, total=total)
+    if busy is not None and prev.get("busy") is not None and total > prev["total"]:
+        wall = now - prev["t"]
+        share = (busy - prev["busy"]) / (total - prev["total"])  # 0..1 of all CPUs
+        own_share = (own - prev["own"]) / max(wall, 1e-6) / cpu_count()
+        return round(min(max(share - own_share, 0.0), 1.0), 3)
+    if hasattr(os, "getloadavg") and busy is None:  # macOS: a 1-minute average, the swarm's work included
+        try:
+            return round(min(os.getloadavg()[0] / cpu_count(), 1.0), 3)
+        except OSError:
+            return None
+    return None
+
+
+def cpu_temp() -> tuple:
+    """(degrees C or None, hot: bool). Hot means the CPU slows itself to cool down, or is near that."""
+    if platform.system() == "Darwin":
+        import subprocess
+
+        try:
+            out = subprocess.run(["pmset", "-g", "therm"], capture_output=True, text=True, timeout=3).stdout
+            for line in out.splitlines():
+                if "CPU_Speed_Limit" in line:
+                    return None, int(line.split("=")[1].strip()) < 100
+        except Exception:
+            pass
+        return None, False
+    temps = []
+    base = "/sys/class/thermal"
+    try:
+        for n in os.listdir(base):
+            if n.startswith("thermal_zone"):
+                t = _read(os.path.join(base, n, "temp"))
+                if t.lstrip("-").isdigit():
+                    c = int(t) / 1000 if abs(int(t)) > 200 else int(t)
+                    if 0 < c < 130:
+                        temps.append(c)
+    except OSError:
+        pass
+    if temps:
+        hot = max(temps)
+        return round(hot, 1), hot >= 85
+    return None, False
+
+
+def power(force: bool = False) -> dict:
+    """Battery, charger, CPU load from other work, and heat. Kept for 10 s (some checks start a program).
+
+    battery is None on a device without a battery (most desktops). Then only the load and heat count.
+    """
+    now = time.monotonic()
+    if not force and _POWER["value"] is not None and now - _POWER["t"] < POWER_CACHE_S:
+        return dict(_POWER["value"])
+    system = platform.system()
+    if system == "Darwin":
+        battery, charging = _battery_mac()
+    elif system == "Windows":
+        battery, charging = _battery_windows()
+    else:
+        battery, charging = _battery_linux()
+    temp, hot = cpu_temp()
+    value = {"battery": battery, "charging": charging, "load": other_load(), "temp_c": temp, "hot": hot}
+    _POWER.update(t=now, value=value)
+    return dict(value)

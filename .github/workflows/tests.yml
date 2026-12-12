@@ -27,6 +27,10 @@ jobs:
         run: swarmofhope selftest
       - name: Desktop launcher (window choice, one app per device)
         run: python -m tests.test_desktop
+      - name: Guessing ahead and the battery-aware split (same answers, a live move)
+        run: python -m tests.test_speculative_balance
+      - name: Speed with and without guesses (tiny random model, simulated Wi-Fi)
+        run: python tools/bench_speculative.py --small --tokens 32 --delays 0,5
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)
         if: runner.os != 'Windows'
         run: python -m tests.test_app

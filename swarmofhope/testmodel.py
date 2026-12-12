@@ -59,12 +59,17 @@ def make_tokenizer(folder: str) -> int:
 
 
 def make_tiny_model(folder: str, layers: int = 6, hidden: int = 64, heads: int = 8, kv_heads: int = 2,
-                    seed: int = 0, bf16: bool = False) -> dict:
-    """Write config.json, model.safetensors and tokenizer.json to folder. Returns the config."""
+                    seed: int = 0, bf16: bool = False, tokenizer: bool = True, vocab: int = 0,
+                    intermediate: int = 0) -> dict:
+    """Write config.json, model.safetensors and tokenizer.json to folder. Returns the config.
+
+    tokenizer=False writes no tokenizer (the tokenizers package is then not needed); vocab sets
+    the vocabulary size then. intermediate sets the MLP width (default 3 x hidden).
+    """
     os.makedirs(folder, exist_ok=True)
-    vocab = make_tokenizer(folder)
+    vocab = make_tokenizer(folder) if tokenizer else (vocab or 320)
     vocab = (vocab + 63) // 64 * 64
-    inter = hidden * 3
+    inter = intermediate or hidden * 3
     hd = hidden // heads
     rng = np.random.default_rng(seed)
     r = lambda *shape, s=0.08: (rng.standard_normal(shape) * s).astype(np.float32)

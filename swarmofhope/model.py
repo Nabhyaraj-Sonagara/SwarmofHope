@@ -196,10 +196,13 @@ class Stage:
     """Layers [start, end) of one model, plus embedding and/or head if it owns them."""
 
     def __init__(self, model_dir: str | None, start: int, end: int, max_sessions: int = 8,
-                 store=None, cfg: "Config | None" = None, progress=None):
+                 store=None, cfg: "Config | None" = None, progress=None, reuse: "Stage | None" = None):
         """Load from a local model folder, or from any store with get()/__contains__ (see weights.py).
 
         progress(done, total) is called after each tensor group loads, for a progress bar.
+        reuse: a Stage of the same model that is already in memory. Its layers (and embedding
+        and head) that this stage also needs are shared, not loaded again. A live re-split uses
+        this, so that a device that keeps most of its layers needs little more memory.
         """
         self.cfg = cfg or Config.load(model_dir)
         if not (0 <= start < end <= self.cfg.num_layers):
@@ -208,28 +211,40 @@ class Stage:
         self.is_first = start == 0
         self.is_last = end == self.cfg.num_layers
         self.model_dir = model_dir
-        store = store or WeightStore(model_dir)
+        if reuse is not None and (reuse.cfg.num_layers != self.cfg.num_layers
+                                  or reuse.cfg.hidden_size != self.cfg.hidden_size):
+            reuse = None
+        if store is None and model_dir is not None:
+            store = WeightStore(model_dir)
         t0 = time.time()
         total = (end - start) + 2
         tick = progress or (lambda done, total: None)
         tick(0, total)
-        self.embed = store.get("model.embed_tokens.weight") if self.is_first else None
+        self.embed = None
+        if self.is_first:
+            self.embed = reuse.embed if reuse is not None and reuse.is_first else store.get("model.embed_tokens.weight")
         tick(1, total)
         self.layers = []
         for i in range(start, end):
-            self.layers.append(Layer(store, self.cfg, i))
+            if reuse is not None and reuse.start <= i < reuse.end:
+                self.layers.append(reuse.layers[i - reuse.start])
+            else:
+                self.layers.append(Layer(store, self.cfg, i))
             tick(1 + len(self.layers), total)
         self.final_norm = self.head = None
         if self.is_last:
-            self.final_norm = store.get("model.norm.weight")
-            if "lm_head.weight" in store and not self.cfg.tie_embeddings:
-                w = store.get("lm_head.weight")
+            if reuse is not None and reuse.is_last:
+                self.final_norm, self.head = reuse.final_norm, reuse.head
             else:
-                w = self.embed if self.embed is not None else store.get("model.embed_tokens.weight")
-            self.head = np.ascontiguousarray(w.T)  # (hidden, vocab)
+                self.final_norm = store.get("model.norm.weight")
+                if "lm_head.weight" in store and not self.cfg.tie_embeddings:
+                    w = store.get("lm_head.weight")
+                else:
+                    w = self.embed if self.embed is not None else store.get("model.embed_tokens.weight")
+                self.head = np.ascontiguousarray(w.T)  # (hidden, vocab)
         tick(total, total)
         self.load_seconds = time.time() - t0
-        self.sessions: dict[str, list[KVCache]] = {}
+        self.sessions: dict[str, list] = {}  # session -> one KVCache per layer (None: not imported yet)
         self.max_sessions = max_sessions
 
     # ---- info -------------------------------------------------------------
@@ -263,6 +278,8 @@ class Stage:
                 self.sessions.pop(next(iter(self.sessions)))  # drop the oldest session
             caches = [KVCache(self.cfg.num_kv_heads, self.cfg.head_dim) for _ in self.layers]
             self.sessions[session] = caches
+        if any(c is None for c in caches):
+            raise RuntimeError(f"session {session}: the keys and values of a moved layer did not arrive")
         length = caches[0].length
         if pos > length:
             raise ValueError(f"session {session}: position {pos} is after the cache end {length}")
@@ -273,6 +290,56 @@ class Stage:
 
     def reset(self, session: str) -> None:
         self.sessions.pop(session, None)
+
+    def length(self, session: str) -> int:
+        caches = self.sessions.get(session)
+        return caches[0].length if caches and caches[0] is not None else 0
+
+    # ---- moving layers between devices --------------------------------------
+    def adopt(self, old: "Stage", session: str | None) -> None:
+        """Take the KV cache of one session from the stage that this stage replaces.
+
+        Layers that both stages hold keep their cache. Layers that are new here get None,
+        until import_kv() puts the keys and values that the old owner sent.
+        """
+        self.sessions = {}
+        if not session or session not in old.sessions:
+            return
+        caches = old.sessions[session]
+        self.sessions[session] = [caches[i - old.start] if old.start <= i < old.end else None
+                                  for i in range(self.start, self.end)]
+
+    def export_kv(self, session: str, start: int, end: int, length: int | None = None) -> np.ndarray:
+        """Keys and values of layers [start, end) for one session: (layers, 2, kv_heads, tokens, head_dim).
+
+        length: send only the first length tokens (the rest are guesses that the swarm did not keep).
+        """
+        if not (self.start <= start < end <= self.end):
+            raise ValueError(f"layers {start}:{end} are not on this device ({self.start}:{self.end})")
+        caches = self.sessions.get(session)
+        if not caches or any(c is None for c in caches):
+            raise KeyError(f"no cache for session {session}")
+        n = caches[0].length if length is None else min(int(length), caches[0].length)
+        out = np.empty((end - start, 2, self.cfg.num_kv_heads, n, self.cfg.head_dim), np.float32)
+        for j, i in enumerate(range(start, end)):
+            c = caches[i - self.start]
+            out[j, 0], out[j, 1] = c.k[:, :n], c.v[:, :n]
+        return out
+
+    def import_kv(self, session: str, start: int, kv: np.ndarray) -> None:
+        """Put keys and values that another device sent (see export_kv) into the cache of new layers."""
+        end = start + kv.shape[0]
+        if not (self.start <= start < end <= self.end):
+            raise ValueError(f"layers {start}:{end} are not on this device ({self.start}:{self.end})")
+        caches = self.sessions.setdefault(session, [None] * len(self.layers))
+        n = kv.shape[3]
+        for j, i in enumerate(range(start, end)):
+            c = KVCache(self.cfg.num_kv_heads, self.cfg.head_dim, capacity=max(256, 2 * n))
+            c.append(kv[j, 0], kv[j, 1])
+            caches[i - self.start] = c
+        known = [c.length for c in caches if c is not None]
+        if len(set(known)) > 1:
+            raise ValueError(f"session {session}: the moved keys and values have {n} tokens, the others {known}")
 
     # ---- compute ----------------------------------------------------------
     def forward(self, session: str, pos: int, x: np.ndarray, all_logits: bool = False) -> np.ndarray:

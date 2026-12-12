@@ -18,6 +18,16 @@ Requests (see protocol.py for the wire format):
     {"op": "release"}
     {"op": "forward", "epoch", "session", "pos", "top_k"?, "all_logits"?} + array
     {"op": "reset", "epoch", "session"}
+
+Live re-split (layers move while the model talks; see Coordinator.rebalance_now):
+    {"op": "prepare", ...same as assign}   load the next layers next to the ones in use
+    {"op": "commit", "epoch", "session"?}  use the next layers now; keep that session's cache
+    {"op": "export_kv", "epoch", "session", "start", "end"}  -> keys and values of those layers
+    {"op": "import_kv", "epoch", "session", "start"} + array  put moved keys and values in place
+    {"op": "drop_next"}                    forget prepared layers
+
+A forward with "rows": n returns the top_k of the last n positions (n, 2, top_k): the
+swarm checks n - 1 guessed tokens in one trip (speculative decoding).
 """
 from __future__ import annotations
 
@@ -41,6 +51,7 @@ from .weights import RemoteWeightStore, WeightStore
 
 DEFAULT_PORT = 7100
 IDLE_S = 120  # a device lent to one swarm can go to another swarm after this many idle seconds
+FEATURES = ["verify", "prepare", "kv"]  # what this version can do (older workers send none)
 
 
 def top_k_pack(row: np.ndarray, top_k: int) -> np.ndarray:
@@ -75,6 +86,19 @@ class StageHost:
         self.owner = ""
         self.owner_name = ""
         self.last_use = 0.0
+        # The next layers, loaded beside the ones in use for a live re-split.
+        self.next_stage: Stage | None = None
+        self.next_state = ""  # "" | loading | ready | error
+        self.next_epoch = 0
+        self.next_error = ""
+        self.next_model = ""
+        self.power_override: dict | None = None  # pretend battery values, for demos and tests
+
+    def power(self) -> dict:
+        p = sysinfo.power()
+        if self.power_override:
+            p.update(self.power_override)
+        return p
 
     # ---- facts ------------------------------------------------------------
     def info(self) -> dict:
@@ -92,6 +116,10 @@ class StageHost:
             "owner_name": self.owner_name if self.state in ("loading", "ready") else "",
             "idle_s": round(time.time() - self.last_use, 1) if self.last_use else None,
             "stage": self.stage.info() if self.stage and self.state == "ready" else None,
+            "power": self.power(), "features": FEATURES,
+            "next": {"state": self.next_state, "epoch": self.next_epoch, "error": self.next_error,
+                     "start": self.next_stage.start if self.next_stage else None,
+                     "end": self.next_stage.end if self.next_stage else None},
         }
 
     # ---- assignment ------------------------------------------------------
@@ -113,6 +141,7 @@ class StageHost:
             if same:
                 self.stage.sessions.clear()
                 return {"ok": True, "state": "ready"}
+            self._drop_next_locked()
             self.stage = None  # free the old layers first
             self.state, self.error, self.progress, self.fetched_mb = "loading", "", 0.0, 0.0
             self.model = model
@@ -121,17 +150,19 @@ class StageHost:
         threading.Thread(target=self._load, args=(h, token), daemon=True).start()
         return {"ok": True, "state": "loading"}
 
+    def _store(self, h: dict):
+        local = os.path.join(self.models_dir, h["model"]) if self.models_dir else ""
+        if h.get("local_dir"):
+            return WeightStore(h["local_dir"])
+        if local and os.path.exists(os.path.join(local, "config.json")):
+            return WeightStore(local)
+        cache = os.path.join(sysinfo.data_dir(), "cache", h["model"].replace("/", "--"))
+        return RemoteWeightStore(h["weights_url"], h["index"], cache_dir=cache, token=h.get("code", ""))
+
     def _load(self, h: dict, token: int) -> None:
         try:
             cfg = Config.from_dict(h["config"], h.get("generation_config"))
-            local = os.path.join(self.models_dir, h["model"]) if self.models_dir else ""
-            if h.get("local_dir"):
-                store = WeightStore(h["local_dir"])
-            elif local and os.path.exists(os.path.join(local, "config.json")):
-                store = WeightStore(local)
-            else:
-                cache = os.path.join(sysinfo.data_dir(), "cache", h["model"].replace("/", "--"))
-                store = RemoteWeightStore(h["weights_url"], h["index"], cache_dir=cache, token=h.get("code", ""))
+            store = self._store(h)
 
             def tick(done: int, total: int) -> None:
                 if token == self._load_token:
@@ -148,11 +179,80 @@ class StageHost:
                 if token == self._load_token:
                     self.stage, self.state, self.error = None, "error", f"{type(e).__name__}: {e}"
 
+    # ---- live re-split ------------------------------------------------------
+    def _drop_next_locked(self) -> None:
+        self._next_token = getattr(self, "_next_token", 0) + 1
+        self.next_stage, self.next_state, self.next_error, self.next_epoch, self.next_model = None, "", "", 0, ""
+
+    def prepare(self, h: dict) -> dict:
+        """Load layers [start, end) beside the ones in use. Layers that this device holds now are shared."""
+        epoch, model, start, end = int(h["epoch"]), str(h["model"]), int(h["start"]), int(h["end"])
+        owner = str(h.get("owner", ""))
+        with self.lock:
+            if self.owner and owner not in (self.owner, self.id) and time.time() - self.last_use < IDLE_S:
+                return {"ok": False, "error": f"busy: this device is in the swarm of {self.owner_name or 'another app'}"}
+            if epoch <= self.epoch and owner == self.owner:
+                return {"ok": False, "error": f"stale epoch {epoch} (now {self.epoch})"}
+            self._drop_next_locked()
+            token = self._next_token
+            self.next_state, self.next_epoch, self.next_model = "loading", epoch, model
+            base = self.stage if (self.stage is not None and self.state == "ready" and self.model == model) else None
+
+        def load() -> None:
+            try:
+                cfg = Config.from_dict(h["config"], h.get("generation_config"))
+                need_store = base is None or start < base.start or end > base.end or (
+                    end == cfg.num_layers and not base.is_last) or (start == 0 and not base.is_first)
+                store = self._store(h) if need_store else None
+                stage = Stage(None, start, end, store=store, cfg=cfg, reuse=base)
+                with self.lock:
+                    if token == self._next_token:
+                        self.next_stage, self.next_state = stage, "ready"
+            except Exception as e:
+                with self.lock:
+                    if token == self._next_token:
+                        self.next_stage, self.next_state, self.next_error = None, "error", f"{type(e).__name__}: {e}"
+
+        threading.Thread(target=load, daemon=True).start()
+        return {"ok": True, "state": "loading"}
+
+    def commit(self, h: dict) -> dict:
+        """Use the prepared layers from now on. The cache of h["session"] moves with the layers kept."""
+        epoch = int(h["epoch"])
+        with self.lock:
+            if self.next_state != "ready" or self.next_epoch != epoch or self.next_stage is None:
+                return {"ok": False, "error": f"no prepared layers for epoch {epoch} (state {self.next_state or 'none'})"}
+            new = self.next_stage
+            if self.stage is not None:
+                new.adopt(self.stage, h.get("session"))
+            self.stage, self.state, self.epoch, self.model = new, "ready", epoch, self.next_model
+            self.owner = str(h.get("owner", self.owner)) or self.owner
+            self.owner_name = str(h.get("owner_name", self.owner_name)) or self.owner_name
+            self.last_use = time.time()
+            self.next_stage, self.next_state, self.next_epoch, self.next_model = None, "", 0, ""
+        return {"ok": True}
+
+    def export_kv(self, h: dict) -> tuple[dict, np.ndarray]:
+        with self.lock:
+            stage = self._check_epoch(h)
+            n = h.get("length")
+            kv = stage.export_kv(str(h["session"]), int(h["start"]), int(h["end"]), None if n is None else int(n))
+        return {"ok": True, "tokens": int(kv.shape[3])}, kv
+
+    def import_kv(self, h: dict, kv: np.ndarray | None) -> dict:
+        if kv is None or kv.ndim != 5:
+            return {"ok": False, "error": "import_kv needs an array (layers, 2, kv_heads, tokens, head_dim)"}
+        with self.lock:
+            stage = self._check_epoch(h)
+            stage.import_kv(str(h["session"]), int(h["start"]), np.asarray(kv, np.float32))
+        return {"ok": True}
+
     def release(self, owner: str | None = None) -> None:
         with self.lock:
             if owner is not None and self.owner and owner not in (self.owner, self.id):
                 return  # only the swarm that holds the layers (or this device's own app) can free them
             self._load_token += 1
+            self._drop_next_locked()
             self.stage, self.state, self.model, self.progress = None, "idle", "", 0.0
             self.owner = self.owner_name = ""
 
@@ -168,11 +268,16 @@ class StageHost:
         with self.lock:
             stage = self._check_epoch(h)
             self.last_use = time.time()
+            rows = max(1, int(h.get("rows", 1)))
             t0 = time.perf_counter()
-            out = stage.forward(str(h["session"]), int(h["pos"]), array, all_logits=bool(h.get("all_logits")))
+            out = stage.forward(str(h["session"]), int(h["pos"]), array,
+                                all_logits=bool(h.get("all_logits")) or (rows > 1 and stage.is_last))
             ms = (time.perf_counter() - t0) * 1000
         top_k = int(h.get("top_k", 0))
         if stage.is_last and top_k > 0:
+            if rows > 1:  # the top_k after each of the last rows positions (speculative check)
+                packed = np.stack([top_k_pack(r, top_k) for r in out[-rows:]])
+                return {"ok": True, "kind": "topk_rows", "compute_ms": ms}, packed
             return {"ok": True, "kind": "topk", "compute_ms": ms}, top_k_pack(out[-1], top_k)
         return {"ok": True, "kind": "logits" if stage.is_last else "hidden", "compute_ms": ms}, out
 
@@ -200,6 +305,18 @@ class StageHost:
             return self.forward(h, array)
         if op == "reset":
             self.reset(h)
+            return {"ok": True}, None
+        if op == "prepare":
+            return self.prepare(h), None
+        if op == "commit":
+            return self.commit(h), None
+        if op == "export_kv":
+            return self.export_kv(h)
+        if op == "import_kv":
+            return self.import_kv(h, array), None
+        if op == "drop_next":
+            with self.lock:
+                self._drop_next_locked()
             return {"ok": True}, None
         return {"ok": False, "error": f"unknown op {op!r}"}, None
 
@@ -329,6 +446,8 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--max-mem", type=float, default=0, help="most memory to use, in GB (default: what is free)")
     ap.add_argument("--models", default=os.path.join(sysinfo.data_dir(), "models"),
                     help="folder with local model copies (optional; else weights come from the coordinator)")
+    ap.add_argument("--pretend-battery", type=int, metavar="PERCENT",
+                    help="act as if this device runs on battery at PERCENT (for demos and tests on a desktop)")
     args = ap.parse_args(argv)
     if args.room:
         try:
@@ -336,6 +455,8 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as e:
             ap.error(str(e))
     host = StageHost(args.name, args.models, args.code, int(args.max_mem * 2**30))
+    if args.pretend_battery is not None:
+        host.power_override = {"battery": max(0, min(100, args.pretend_battery)), "charging": False}
     server = WorkerServer((args.host, args.port), host)
     stop = threading.Event()
     threading.Thread(target=announce_loop, args=(host, args.port, args.join, stop), daemon=True).start()

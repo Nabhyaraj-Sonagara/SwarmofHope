@@ -113,6 +113,23 @@ Common blocks:
 | Android (Termux) | No | Yes (browser) | Yes (worker) |
 | iPhone, iPad | No | Yes (browser) | No |
 
+### Faster answers: guess ahead
+
+Each token makes one trip through every device, so Wi-Fi time is often the slow part. With **Guess ahead** on (Devices dialog, on by default), the app guesses the next tokens and the devices check all the guesses in one trip:
+
+- **Prompt lookup** (no extra model): the app copies the next tokens from earlier text in the chat. This helps most when the answer repeats parts of the question or of earlier answers (code, lists, names).
+- **A small draft model**: if a small model with the same tokenizer is in the models folder (for example Qwen2.5-0.5B-Instruct for a bigger Qwen2.5), the app runs it on this device to make the guesses. Pick it in the API with `"draft": "<folder>"`.
+- The answer is the same as without guesses: the devices keep a guess only when the big model agrees. With sampling (temperature above 0), the app uses accept-or-resample, so the answers follow the same distribution.
+- When the guesses keep missing, the app stops guessing for some tokens and then tries again, so bad guesses cost little.
+
+`POST /api/settings` with `{"speculative": "auto" | "lookup" | "model" | "off", "draft": "<folder>", "draft_k": 4}` sets this from a script.
+
+### Battery, heat and other work
+
+Each device sends its battery level, if it is charging, how busy its CPU is with other work, and if it is too hot. The app gives fewer layers to a device on a low battery that is not charging, to a busy device and to a hot device. A device below about 10% battery that is not charging leaves the chain when the other devices can hold the model. A desktop with no battery gets layers by its free memory and its load.
+
+When this changes, the app moves layers between devices **while an answer runs**: the new owner loads the layers next to its old ones, and at one token the app moves the keys and values of the chat to the new owner. The answer goes on with no restart. To try it, start a worker with `--pretend-battery 15`. Turn it off in the Devices dialog (**Memory only**) or with `{"balance": false}`.
+
 ### OpenAI-compatible API
 
 The app also answers the OpenAI chat API at `http://<address>:8470/v1`:
@@ -151,6 +168,8 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 swarmofhope selftest            # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, rooms, room chat and its queue
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
+python -m tests.test_speculative_balance  # guesses give the same answers, a live move during an answer
+python tools/bench_speculative.py         # tokens per second with and without guesses (random weights, simulated Wi-Fi)
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
 swarmofhope doctor              # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)
@@ -161,7 +180,8 @@ GitHub Actions runs the tests on Linux, macOS and Windows, takes the screenshots
 ## Limits
 
 - Weights are held as float32 in memory, so a model needs about 4 bytes per parameter in total over all devices (Qwen2.5-0.5B: about 2 GB).
-- Speed depends on Wi-Fi. Each token makes one trip through every device.
+- Speed depends on Wi-Fi. Each trip goes through every device; guesses make more than one token per trip only when they are right.
+- The speed numbers in the design doc use random weights. A random model cannot show how many guesses a real model keeps, so they show the speed for a set share of right guesses.
 - The Mac app is not notarized, and there is no Intel .dmg.
 - iPhone and iPad can use the app but cannot lend layers.
 - Windows install and Termux workers are not tested yet.

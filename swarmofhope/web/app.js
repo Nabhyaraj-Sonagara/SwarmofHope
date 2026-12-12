@@ -499,6 +499,10 @@
       threadKey = ""; renderThread(); renderTitle();
     } else if (e.type === "plan") {
       threadKey = "";
+    } else if (e.type === "moved") {
+      var at = chat.indexOf(live);
+      chat.splice(at, 0, { kind: "notice", tone: "info", content: "The devices shared out the work again, because a battery, the heat or other work changed. The answer went on." });
+      threadKey = ""; render();
     } else if (e.type === "heal") {
       var idx = chat.indexOf(live);
       chat.splice(idx, 0, { kind: "notice", tone: "warning", content: e.device + " stopped answering. The other devices took over its part, and the answer went on." });
@@ -506,6 +510,7 @@
     } else if (e.type === "done") {
       var parts = [];
       if (e.tokens_per_s) parts.push(e.tokens_per_s.toFixed(1) + " tokens/s");
+      if (e.tokens_per_trip && e.tokens_per_trip >= 1.05) parts.push(e.tokens_per_trip.toFixed(1) + " tokens per round");
       parts.push(plural(e.devices.length, "device", "devices"));
       if (e.heals) parts.push("recovered automatically");
       live.meta = parts.join(" · ");
@@ -599,6 +604,15 @@
 
   function group(kids) { return el("div", { class: "group" }, kids); }
 
+  function powerText(d) {
+    var p = d.power || {};
+    var t = p.battery == null ? "No battery" : p.battery + "% battery" + (p.charging ? ", charging" : "");
+    if (p.load != null) t += " · CPU " + Math.round(p.load * 100) + "% busy with other work";
+    if (p.hot) t += " · hot";
+    if (d.factor != null && d.factor < 1) t += " · takes " + Math.round(d.factor * 100) + "% of its share";
+    return t;
+  }
+
   function deviceSheet() {
     var d = status.devices.filter(function (x) { return x.id === sheet.id; })[0];
     if (!d) return null;
@@ -609,6 +623,7 @@
       el("dt", { text: "System" }), el("dd", { text: (d.platform || "Unknown") + (d.cpus ? " · " + d.cpus + " CPUs" : "") }),
       el("dt", { text: "Memory free" }), el("dd", { text: gb(d.mem_free_gb) + (d.mem_total_gb ? " of " + gb(d.mem_total_gb) : "") }),
       el("dt", { text: "Holds" }), el("dd", { text: d.layers ? layersText(d) : "nothing yet" }),
+      el("dt", { text: "Power" }), el("dd", { text: powerText(d) }),
       d.kind === "local" ? null : el("dt", { text: "Latency" }), d.kind === "local" ? null : el("dd", { text: d.latency_ms == null ? "Measuring…" : Math.round(d.latency_ms) + " ms" }),
       el("dt", { text: "Last token" }), el("dd", { text: d.tokens_served ? d.compute_ms + " ms work, " + d.network_ms + " ms network" : "none yet" })
     ]);
@@ -751,7 +766,7 @@
       ds.forEach(function (d) {
         pipe.appendChild(el("div", { class: "item hop" }, [
           el("span", { class: "hop__name", text: d.name }),
-          el("span", { class: "hop__ms", text: d.tokens_served ? d.compute_ms + " ms work · " + d.network_ms + " ms network" : (d.kind === "local" || d.latency_ms == null ? "" : Math.round(d.latency_ms) + " ms") }),
+          el("span", { class: "hop__ms", text: (d.tokens_served ? d.compute_ms + " ms work · " + d.network_ms + " ms network" : (d.kind === "local" || d.latency_ms == null ? "" : Math.round(d.latency_ms) + " ms")) + (d.power_why ? " · " + d.power_why : "") }),
           el("span", { class: "hop__layers", text: layersText(d) + (d.layers[0] === 0 ? " + input" : "") + (d.layers[1] === m.layers ? " + output" : "") })
         ]));
       });
@@ -765,6 +780,7 @@
     split.push(seg, el("p", { text: status.mode === "spread" ? "Every device holds a part. This runs bigger models than one device can hold." :
       "The model goes on as few devices as it fits on. This gives faster answers." }));
     if (status.plan_error) split.push(notification(status.plan_error, "error"));
+    split.push(speedGroup());
     split.push(el("div", { class: "actions" }, [button("Split again", { kind: "tertiary", size: "md", icon: "renew", disabled: busy, onclick: function () { api("/api/plan", {}).then(poll1).catch(alertErr); } })]));
     kids.push(group(split));
     var ev = (status.events || []).slice(-6).reverse();
@@ -775,6 +791,32 @@
       }))]));
     }
     return { label: "Swarm of Hope", title: "Devices", kids: kids };
+  }
+
+  // Guessing ahead (speculative decoding) and the battery-aware split.
+  function speedGroup() {
+    var sp = status.speculative || {}, bal = status.balance || {};
+    var switcher = function (label, pressed, choices) {
+      return el("div", { class: "cds--content-switcher", role: "group", "aria-label": label }, choices.map(function (c) {
+        return el("button", { type: "button", class: "cds--content-switcher-btn", "aria-pressed": pressed === c[0] ? "true" : "false",
+          text: c[1], onclick: function () { api("/api/settings", c[2]).then(poll1).catch(alertErr); } });
+      }));
+    };
+    var kids = [el("h3", { text: "Speed" })];
+    kids.push(switcher("Guess ahead", sp.mode === "off" ? "off" : "on",
+      [["on", "Guess ahead", { speculative: "auto" }], ["off", "One token at a time", { speculative: "off" }]]));
+    var from = !sp.drafter || sp.drafter === "off" ? "" : sp.drafter.indexOf("model:") === 0 ?
+      "The guesses come from the small model " + sp.drafter.slice(6).split("--").pop().replace(/-/g, " ") + "." :
+      "The guesses copy words that came before in the chat.";
+    kids.push(el("p", { text: sp.mode === "off" ? "Each round through the devices gives one token." :
+      "This device guesses the next tokens. The other devices check all the guesses in one round, so one round can give many tokens. The answer stays the same. " + from }));
+    if (sp.mode !== "off" && sp.drafted) kids.push(el("p", { class: "item__sub", text: Math.round(100 * (sp.kept_share || 0)) + "% of guesses kept · " + (status.stats.tokens_per_trip || 1) + " tokens per round in the last answer" }));
+    kids.push(switcher("Battery-aware split", bal.on ? "on" : "off",
+      [["on", "Battery-aware", { balance: true }], ["off", "Memory only", { balance: false }]]));
+    kids.push(el("p", { text: bal.on ? "A device on a low battery, a hot device or a busy device gets a smaller part. Parts move between devices while the model talks." :
+      "Each device gets a part in proportion to its free memory." }));
+    if (bal.moving) kids.push(notification("Moving parts of the model" + (bal.moving.why ? ": " + bal.moving.why : "") + "…", "info"));
+    return el("div", {}, kids);
   }
 
   function alertErr(e) { toast(e.message, "error"); }

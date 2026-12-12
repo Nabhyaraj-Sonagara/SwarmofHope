@@ -7,7 +7,8 @@
     POST /api/devices              {"address": "host:port"} add a worker by address
     POST /api/devices/<id>         {"enabled": bool} lend or stop lending a device; {"remove": true}
     POST /api/plan                 split the model again now
-    POST /api/settings             {"mode": "spread" | "fewest"}
+    POST /api/settings             {"mode": "spread" | "fewest", "speculative": "auto" | "lookup" | "model" | "off",
+                                    "draft": model id, "draft_k": 1-8, "balance": bool}
     POST /api/models/select        {"id": ...}
     POST /api/models/download      {"repo": "owner/name"} from Hugging Face
     POST /api/join                 a worker or room member tells the room host where it is
@@ -365,6 +366,7 @@ class Handler(BaseHTTPRequestHandler):
                 if body.get("mode") in ("spread", "fewest"):
                     c.mode = body["mode"]
                     c._invalidate("the split mode changed")
+                c.set_speed(body)
                 return self._json({"ok": True})
             if path == "/api/models/select":
                 if c.role == "member":
@@ -501,6 +503,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             tps = stats["decode_tokens"] / stats["decode_s"] if stats["decode_s"] else None
             write({"type": "done", "text": text, "finish": finish, "usage": usage, "tokens_per_s": tps,
+                   "tokens_per_trip": round(stats["decode_tokens"] / stats["trips"], 2) if stats.get("trips") else None,
                    "prefill_s": round(stats["prefill_s"], 2), "heals": stats["heals"],
                    "devices": [d.name for d in c.chain]})
 

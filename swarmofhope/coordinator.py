@@ -8,7 +8,12 @@ One device in a group runs the coordinator (the app). It:
   * sends each token through the chain of devices, in layer order;
   * when a device fails during an answer, splits again over the devices
     that are left and replays the prompt and the tokens made so far,
-    so the answer continues and nothing is lost.
+    so the answer continues and nothing is lost;
+  * guesses several tokens on this device and lets the chain check them in one
+    trip (speculative decoding, see speculative.py);
+  * gives fewer layers to a device on a low battery, a hot device, or a device
+    busy with other work, and moves layers while the model talks, with the KV
+    cache of the answer, so the answer goes on without a restart (balance.py).
 
 The coordinator also holds layers itself (it is a device too).
 
@@ -29,9 +34,10 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import __version__, discovery, protocol, rooms, sysinfo
-from .model import Config
+from . import __version__, balance, discovery, protocol, rooms, sysinfo
+from .model import Config, Stage
 from .plan import layer_bytes_from_store
+from .speculative import AdaptiveK, LookupDrafter, ModelDrafter, same_tokens, verify
 from .weights import WeightStore
 from .worker import DEFAULT_PORT, IDLE_S, StageHost, WorkerServer
 
@@ -42,6 +48,9 @@ MEM_SHARE = 0.8  # use at most this share of a device's free memory
 QUEUE_MAX = 20  # questions that can wait for the model at one time
 HOST_INFO_S = 5.0  # a member asks its host for the room's model this often
 HOST_FRESH_S = 15.0  # the host is "connected" when it answered in this time
+BALANCE_S = 2.0  # look at the battery and load of the devices this often
+DRAFT_MAX_SHARE = 0.25  # a draft model is at most this share of the size of the big model
+SPEC_MODES = ("auto", "lookup", "model", "off")
 
 
 class QueueFull(Exception):
@@ -222,6 +231,8 @@ class Device:
             "load_error": i.get("error", ""), "compute_ms": round(self.last_compute_ms, 1),
             "network_ms": round(self.last_network_ms, 1), "tokens_served": self.tokens_served, "error": self.error,
             "owner": i.get("owner", ""), "owner_name": i.get("owner_name", ""),
+            "power": i.get("power"), "factor": balance.power_factor(i.get("power")),
+            "power_why": balance.why(i.get("power")),
         }
 
 
@@ -308,22 +319,27 @@ def render_chat(fmt: str, messages: list[dict]) -> str:
 
 
 # ---------------------------------------------------------------------------- planning
-def split_layers(per: list[int], embed: int, head: int, budgets: list[int]) -> list[tuple[int, int, int]] | None:
-    """Give each device a run of layers, close to its share of the memory, and never over its budget.
+def split_layers(per: list[int], embed: int, head: int, budgets: list[int],
+                 weights: list[float] | None = None) -> list[tuple[int, int, int]] | None:
+    """Give each device a run of layers, close to its share, and never over its memory budget.
 
+    The share is in proportion to the budget, or to weights when given (budget x power factor).
     The first device also holds the embedding, the last the head. Returns
     (start, end, bytes) per device, or None if it does not fit.
     """
     n, d = len(per), len(budgets)
     if d == 0 or d > n or sum(per) + embed + head > sum(budgets):
         return None
+    shares = list(weights) if weights is not None else list(budgets)
+    if sum(shares) <= 0:
+        shares = list(budgets)
     cum = [0]
     for b in per:
         cum.append(cum[-1] + b)  # bytes of layers [0, i)
     total = cum[n] + embed + head
     out, s, acc = [], 0, 0.0
     for k in range(d):
-        acc += budgets[k] / sum(budgets) * total
+        acc += shares[k] / sum(shares) * total
         extra = embed if k == 0 else 0
         if k == d - 1:
             ends = [n]
@@ -394,6 +410,22 @@ class Coordinator:
         self._ignore: dict[str, float] = {}  # devices of other rooms, by id, until this time
         self.throttle = rooms.Throttle()
         self._old_host_at = 0.0  # when a host of an older version last answered
+        # Speculative decoding: mode auto = a draft model if one fits, else prompt lookup.
+        self.spec = {"mode": "auto", "k": 4, "draft": ""}
+        self._lookup = LookupDrafter()
+        self._drafter = None
+        self._drafter_key: tuple | None = None
+        self._draft_bytes = 0
+        self._draft_pick: dict[str, str] = {}
+        self.spec_stats = {"drafter": "", "trips": 0, "drafted": 0, "kept": 0, "tokens": 0}
+        # Live re-split by battery, charger, load and heat.
+        self.balance = True  # split by memory x power factor (False: by memory only)
+        self.auto_balance = True  # look every BALANCE_S and move layers by itself
+        self.next_plan: dict | None = None  # {"epoch", "plan", "state", "why"}: layers that load for a move
+        self._switch_epoch = 0
+        self._last_move = 0.0
+        self.run_lock = threading.Lock()  # held while an answer runs; a move between answers takes it
+        self.stats.update(moves=0, tokens_per_trip=None, last_move_ms=None, last_move_mb=None)
 
     @property
     def link_code(self) -> str:
@@ -414,6 +446,7 @@ class Coordinator:
             self._spawn(self._discovery_loop)
             self._spawn(self._beacon_loop)
         self._spawn(self._room_info_loop)
+        self._spawn(self._balance_loop)
         models = self.list_models()
         if models and self.model is None:
             try:
@@ -550,6 +583,7 @@ class Coordinator:
                 self.log("plan", f"The model will be split again: {why}.")
             self.chain = []
             self.plan_state = "idle"
+            self.next_plan = None
 
     def _heartbeat_loop(self) -> None:
         while not self._stop.wait(HEARTBEAT_S):
@@ -578,7 +612,7 @@ class Coordinator:
                     d.state = "online"
                     if was in ("offline", "connecting"):
                         self.log("join", f"{d.name} is back.")
-                if d in self.chain and info.get("epoch") != self.chain_epoch:
+                if d in self.chain and info.get("epoch") not in (self.chain_epoch, self._switch_epoch):
                     self._invalidate(f"{d.name} restarted")
             except LinkError as e:
                 d.error = str(e)
@@ -908,19 +942,38 @@ class Coordinator:
         devs = self.candidates()
         if not devs:
             raise RuntimeError("No device is lending memory. Turn on at least one device.")
-        budget = lambda d: int(d.info.get("mem_budget", 0) * MEM_SHARE)
+        def budget(d: Device) -> int:
+            b = int(d.info.get("mem_budget", 0) * MEM_SHARE)
+            if d.kind == "local":
+                b -= self._draft_bytes  # the draft model lives on this device too
+            return max(b, 0)
+
+        factor = lambda d: balance.power_factor(d.info.get("power")) if self.balance else 1.0
+        weight = lambda d: budget(d) * factor(d)
+
+        def fit(group: list[Device]):
+            parts = split_layers(m.per_layer, m.embed, m.head, [budget(d) for d in group],
+                                 [weight(d) for d in group])
+            return [(d, s, e, b) for d, (s, e, b) in zip(group, parts)] if parts else None
+
         if self.mode == "fewest":
-            devs = sorted(devs, key=lambda d: -budget(d))
+            devs = sorted(devs, key=lambda d: -weight(d))
             for n in range(1, len(devs) + 1):
-                parts = split_layers(m.per_layer, m.embed, m.head, [budget(d) for d in devs[:n]])
-                if parts:
-                    return [(d, s, e, b) for d, (s, e, b) in zip(devs[:n], parts)]
+                plan = fit(devs[:n])
+                if plan:
+                    return plan
         else:
             devs = devs[: m.cfg.num_layers]
+            # a device on a nearly empty battery (or very hot or busy) sits out if the others can hold the model
+            strong = [d for d in devs if factor(d) >= balance.MIN_FACTOR]
+            if strong and len(strong) < len(devs):
+                plan = fit(strong)
+                if plan:
+                    return plan
             while devs:
-                parts = split_layers(m.per_layer, m.embed, m.head, [budget(d) for d in devs])
-                if parts:
-                    return [(d, s, e, b) for d, (s, e, b) in zip(devs, parts)]
+                plan = fit(devs)
+                if plan:
+                    return plan
                 # drop the device with the least memory and try again
                 devs.remove(min(devs, key=budget))
         need = m.total_bytes / 2**30
@@ -944,14 +997,7 @@ class Coordinator:
                 d.start, d.end = s, e
         index = m.store.index()
         for d, s, e, b in plan:
-            h = {"op": "assign", "epoch": epoch, "model": m.id, "start": s, "end": e, "config": m.config,
-                 "owner": self.local_host.id, "owner_name": self.local_host.name,
-                 "generation_config": m.generation_config}
-            if d.kind == "local":
-                h["local_dir"] = m.folder
-            else:
-                h["index"] = {k: v for k, v in index.items() if _tensor_needed(k, s, e, m.cfg, "lm_head.weight" in index)}
-                h["weights_url"] = self.weights_url_for(d)
+            h = self._assign_header("assign", m, index, d, s, e, epoch)
             try:
                 d.ctrl.call(h, timeout=30)
             except LinkError as err:
@@ -991,8 +1037,243 @@ class Coordinator:
             self.chain = [d for d, *_ in plan]
             self.chain_epoch = epoch
             self.plan_state = "ready"
+            self.next_plan = None
         self.log("plan", "Every device has its layers. Ready.")
         return self.chain
+
+    def _assign_header(self, op: str, m: "LocalModel", index: dict, d: Device, s: int, e: int, epoch: int) -> dict:
+        h = {"op": op, "epoch": epoch, "model": m.id, "start": s, "end": e, "config": m.config,
+             "owner": self.local_host.id, "owner_name": self.local_host.name,
+             "generation_config": m.generation_config}
+        if d.kind == "local":
+            h["local_dir"] = m.folder
+        else:
+            h["index"] = {k: v for k, v in index.items() if _tensor_needed(k, s, e, m.cfg, "lm_head.weight" in index)}
+            h["weights_url"] = self.weights_url_for(d)
+        return h
+
+    # ---- live re-split (battery, charger, load, heat) ---------------------------
+    def _balance_loop(self) -> None:
+        while not self._stop.wait(BALANCE_S):
+            if self.balance and self.auto_balance:
+                try:
+                    self.rebalance_now()
+                except Exception as e:  # never stop the loop
+                    self.log("warn", f"Could not check the split: {e}")
+
+    def rebalance_now(self, force: bool = False) -> str:
+        """Start a move of layers if the power factors call for a new split. Returns what it did.
+
+        The new layers load beside the old ones while answers go on. When all devices have
+        them, the switch happens between two trips of the running answer (or at once when
+        no answer runs). The KV cache of the answer moves with the layers.
+        """
+        with self.lock:
+            if self.plan_state != "ready" or not self.chain or self.model is None:
+                return "no split yet"
+            if self.next_plan is not None:
+                return "a move is in progress"
+            if not force and time.time() - self._last_move < balance.MOVE_COOLDOWN_S:
+                return "waiting after the last move"
+            old = {d.id: (d.start, d.end) for d in self.chain}
+            m = self.model
+        try:
+            plan = self.make_plan()
+        except RuntimeError:
+            return "no split fits"
+        new = {d.id: (s, e) for d, s, e, _ in plan}
+        moved = balance.layers_moved(old, new)
+        if new == old:
+            return "balanced"
+        if not force and moved < balance.min_move(m.cfg.num_layers) and set(new) == set(old):
+            return "change too small"
+        if any("prepare" not in (d.info.get("features") or []) for d, *_ in plan):
+            return "a device has an older version"
+        reasons = [f"{d.name}: {balance.why(d.info.get('power'))}" for d, *_ in plan
+                   if balance.why(d.info.get("power"))]
+        gone = [d.name for d in self.chain if d.id not in new]
+        if gone:
+            reasons.append(f"{', '.join(gone)} sits out")
+        with self.lock:
+            if self.next_plan is not None or self.model is not m or self.plan_state != "ready":
+                return "a move is in progress"
+            self.epoch += 1
+            self.next_plan = {"epoch": self.epoch, "plan": plan, "state": "loading", "why": "; ".join(reasons),
+                              "moved": moved}
+            np_ = self.next_plan
+        self._spawn(lambda: self._prepare(np_, m))
+        return "moving"
+
+    def _prepare(self, np_: dict, m: "LocalModel") -> None:
+        epoch, plan = np_["epoch"], np_["plan"]
+        index = m.store.index()
+        try:
+            for d, s, e, _ in plan:
+                d.ctrl.call(self._assign_header("prepare", m, index, d, s, e, epoch), timeout=30)
+            t_end = time.time() + 900
+            while True:
+                if self.next_plan is not np_:
+                    raise LinkError("the split changed while layers loaded")
+                states = []
+                for d, *_ in plan:
+                    info, _ = d.ctrl.call({"op": "info"}, timeout=5)
+                    d.info = info
+                    nxt = info.get("next") or {}
+                    if nxt.get("epoch") != epoch:
+                        raise LinkError(f"{d.name} has other next layers")
+                    if nxt.get("state") == "error":
+                        raise LinkError(f"{d.name} could not load its next layers: {nxt.get('error')}")
+                    states.append(nxt.get("state"))
+                if all(st == "ready" for st in states):
+                    break
+                if time.time() > t_end:
+                    raise LinkError("the next layers took too long to load")
+                time.sleep(0.2)
+        except LinkError as err:
+            with self.lock:
+                if self.next_plan is np_:
+                    self.next_plan = None
+            for d, *_ in plan:
+                try:
+                    d.ctrl.call({"op": "drop_next"}, timeout=3)
+                except LinkError:
+                    pass
+            self.log("warn", f"Layers were not moved: {err}")
+            return
+        with self.lock:
+            if self.next_plan is not np_:
+                return
+            np_["state"] = "ready"
+        if self.run_lock.acquire(blocking=False):  # no answer runs: switch now
+            try:
+                self._switch(None, 0)
+            except LinkError as err:
+                self._invalidate(f"a move failed ({err})")
+            finally:
+                self.run_lock.release()
+
+    def _switch(self, session: str | None, length: int) -> bool:
+        """Use the prepared split now. Send the KV cache of session (length tokens) with each moved layer."""
+        t_switch = time.perf_counter()
+        with self.lock:
+            np_ = self.next_plan
+            if not np_ or np_["state"] != "ready" or not self.chain:
+                return False
+            plan, new_epoch = np_["plan"], np_["epoch"]
+            old_chain, old_epoch = list(self.chain), self.chain_epoch
+            self._switch_epoch = new_epoch
+        try:
+            transfers = []
+            if session and length > 0:
+                for d, s, e, _ in plan:
+                    for od in old_chain:
+                        a, b = max(s, od.start), min(e, od.end)
+                        if od is not d and a < b:
+                            _, kv = od.data.call({"op": "export_kv", "epoch": old_epoch, "session": session,
+                                                  "start": a, "end": b, "length": length}, timeout=60)
+                            transfers.append((d, a, kv))
+            for d, *_ in plan:
+                d.ctrl.call({"op": "commit", "epoch": new_epoch, "session": session or "",
+                             "owner": self.local_host.id, "owner_name": self.local_host.name}, timeout=30)
+            for d, a, kv in transfers:
+                d.data.call({"op": "import_kv", "epoch": new_epoch, "session": session, "start": a}, kv, timeout=60)
+        except LinkError:
+            with self.lock:
+                if self.next_plan is np_:
+                    self.next_plan = None
+                self._switch_epoch = 0
+            raise
+        new_ids = {d.id for d, *_ in plan}
+        with self.lock:
+            for d in self.devices.values():
+                d.start = d.end = -1
+            for d, s, e, _ in plan:
+                d.start, d.end = s, e
+            self.chain, self.chain_epoch, self.plan_state = [d for d, *_ in plan], new_epoch, "ready"
+            self.next_plan, self._switch_epoch = None, 0
+            self.stats["moves"] += 1
+            self.stats["last_move_ms"] = round((time.perf_counter() - t_switch) * 1000, 1)
+            self.stats["last_move_mb"] = round(sum(kv.nbytes for *_, kv in transfers) / 2**20, 2)
+            self._last_move = time.time()
+        for od in old_chain:
+            if od.id not in new_ids:
+                try:
+                    od.ctrl.call({"op": "release", "owner": self.local_host.id}, timeout=3)
+                except LinkError:
+                    pass
+        names = ", ".join(f"{d.name} {s}-{e - 1}" for d, s, e, _ in plan)
+        mb = sum(kv.nbytes for *_, kv in transfers) / 2**20
+        moved = f" with {mb:.1f} MB of the answer's cache" if transfers else ""
+        self.log("move", f"Moved {np_['moved']} layer(s) while the model ran{moved}: {names}."
+                         + (f" Why: {np_['why']}." if np_["why"] else ""))
+        return True
+
+    # ---- speculative decoding -----------------------------------------------------
+    def set_speed(self, body: dict) -> None:
+        """Settings from /api/settings: speculative mode, draft model, guesses per round, battery-aware split."""
+        with self.lock:
+            if body.get("speculative") in SPEC_MODES:
+                self.spec["mode"] = body["speculative"]
+            if "draft" in body:
+                self.spec["draft"] = str(body["draft"] or "")
+                self._drafter_key = None
+            if "draft_k" in body:
+                self.spec["k"] = max(1, min(8, int(body["draft_k"])))
+            if "balance" in body and bool(body["balance"]) != self.balance:
+                self.balance = bool(body["balance"])
+                self._last_move = 0.0
+
+    def _pick_draft(self, m: "LocalModel") -> str:
+        """The smallest local model that can draft for m (same tokens, at most a quarter of its size)."""
+        if m.id in self._draft_pick:
+            return self._draft_pick[m.id]
+        size = lambda folder: sum(os.path.getsize(os.path.join(folder, f)) for f in os.listdir(folder)
+                                  if f.endswith(".safetensors"))
+        best, big = "", size(m.folder)
+        for info in self.list_models():
+            if info["id"] == m.id or not info.get("supported"):
+                continue
+            folder = os.path.join(self.models_dir, info["id"])
+            try:
+                with open(os.path.join(folder, "config.json")) as f:
+                    cfg = Config.from_dict(json.load(f))
+                n = size(folder)
+                if n <= DRAFT_MAX_SHARE * big and same_tokens(m.folder, folder, m.cfg, cfg):
+                    if not best or n < size(os.path.join(self.models_dir, best)):
+                        best = info["id"]
+            except Exception:
+                continue
+        self._draft_pick[m.id] = best
+        return best
+
+    def drafter(self, m: "LocalModel"):
+        """The drafter for the next answer: a draft model, prompt lookup, or None (off)."""
+        mode = self.spec.get("mode", "auto")
+        if mode == "off":
+            return None
+        if mode in ("auto", "model"):
+            draft_id = self.spec.get("draft") or self._pick_draft(m)
+            if draft_id:
+                key = (m.id, draft_id)
+                if self._drafter_key != key:
+                    self._drafter, self._drafter_key, self._draft_bytes = None, key, 0
+                    try:
+                        folder = os.path.join(self.models_dir, draft_id)
+                        if os.path.dirname(os.path.abspath(folder)) != os.path.abspath(self.models_dir):
+                            raise ValueError("bad model id")
+                        cfg = Config.load(folder)
+                        if not same_tokens(m.folder, folder, m.cfg, cfg):
+                            raise ValueError("it does not use the same tokens as the big model")
+                        stage = Stage(folder, 0, cfg.num_layers, max_sessions=1)
+                        self._drafter, self._draft_bytes = ModelDrafter(stage, draft_id), stage.nbytes()
+                        self.log("info", f"{display_name(draft_id)} guesses tokens for {display_name(m.id)}.")
+                    except Exception as e:
+                        self.log("warn", f"Cannot use {display_name(draft_id)} to guess tokens: {e}")
+                if self._drafter is not None:
+                    return self._drafter
+        return self._lookup
+
+    # ---- one trip through the chain ------------------------------------------------
 
     def _fail_plan(self, why: str):
         with self.lock:
@@ -1026,7 +1307,7 @@ class Coordinator:
         emit = on_event or (lambda e: None)
         rng = np.random.default_rng(seed)
         out: list[int] = []
-        stats = {"prefill_s": 0.0, "decode_s": 0.0, "decode_tokens": 0, "heals": 0}
+        stats = {"prefill_s": 0.0, "decode_s": 0.0, "decode_tokens": 0, "heals": 0, "trips": 0}
         if ticket is None:
             ticket = self.queue.join("here", force=True)
         waited = []
@@ -1041,77 +1322,135 @@ class Coordinator:
         if waited:
             emit({"type": "queued", "ahead": 0})  # its turn now
         try:
-            m = self.model
-            heals = 0
-            while True:
-                chain = self.ensure_ready(on_event=emit)
-                epoch = self.chain_epoch
-                session = uuid.uuid4().hex
-                feed = np.asarray(ids + out, dtype=np.int64)  # replay: prompt + tokens made so far
-                pos = 0
-                failed: Device | None = None
-                try:
-                    while len(out) < max_new:
-                        if cancel is not None and cancel.is_set():
-                            emit({"type": "stopped"})
-                            return out, stats
+            self.run_lock.acquire()
+            try:
+                m = self.model
+                drafter = self.drafter(m)
+                if isinstance(drafter, ModelDrafter):
+                    drafter.reset()
+                kctl = AdaptiveK(int(self.spec.get("k", 4)))
+                self.spec_stats["drafter"] = drafter.name if drafter else "off"
+                heals = 0
+                done = False
+                while not done:
+                    chain = self.ensure_ready(on_event=emit)
+                    epoch = self.chain_epoch
+                    session = uuid.uuid4().hex
+                    failed: list = [None]
+                    guess = drafter is not None and "verify" in (chain[-1].info.get("features") or [])
+
+                    def trip(feed: list[int], pos: int, rows: int):
+                        """Send feed through the chain. Returns (reply kind, top_k array, hops, seconds)."""
                         t0 = time.perf_counter()
-                        x: np.ndarray = feed
-                        hops = []
+                        x: np.ndarray = np.asarray(feed, dtype=np.int64)
+                        hops, reply = [], {}
                         for d in chain:
-                            failed = d
+                            failed[0] = d
                             h0 = time.perf_counter()
-                            reply, x = d.data.call({"op": "forward", "epoch": epoch, "session": session, "pos": pos,
-                                                    "top_k": max(top_k, 1)}, x, timeout=120)
+                            header = {"op": "forward", "epoch": epoch, "session": session, "pos": pos,
+                                      "top_k": max(top_k, 1)}
+                            if rows > 1:
+                                header["rows"] = rows
+                            reply, x = d.data.call(header, x, timeout=120)
                             rt = (time.perf_counter() - h0) * 1000
                             d.last_compute_ms, d.last_network_ms = reply["compute_ms"], max(rt - reply["compute_ms"], 0)
                             d.tokens_served += 1
                             hops.append({"id": d.id, "name": d.name, "compute_ms": round(reply["compute_ms"], 1),
                                          "network_ms": round(d.last_network_ms, 1)})
-                        failed = None
-                        dt = time.perf_counter() - t0
-                        if len(feed) > 1:
-                            stats["prefill_s"] += dt
-                        else:
-                            stats["decode_s"] += dt
-                            stats["decode_tokens"] += 1
-                        cand_ids, cand_logits = x[0].astype(np.int64), x[1]
+                        failed[0] = None
+                        return reply.get("kind"), x, hops, time.perf_counter() - t0
+
+                    def sample(top: np.ndarray) -> int:
+                        cand_ids, cand_logits = top[0].astype(np.int64), top[1]
                         if temperature <= 0:
-                            tok = int(cand_ids[0])
-                        else:
-                            p = np.exp((cand_logits - cand_logits.max()) / temperature)
-                            tok = int(rng.choice(cand_ids, p=p / p.sum()))
-                        pos += len(feed)
-                        if tok in m.stop_ids:
+                            return int(cand_ids[0])
+                        p = np.exp((cand_logits - cand_logits.max()) / temperature)
+                        return int(rng.choice(cand_ids, p=p / p.sum()))
+
+                    def give(new: list[int], hops: list) -> bool:
+                        """Add the new tokens to the answer. False when a stop token ends it."""
+                        for tok in new:
+                            if tok in m.stop_ids:
+                                return False
+                            out.append(tok)
+                            tps = stats["decode_tokens"] / stats["decode_s"] if stats["decode_s"] > 0 else None
+                            emit({"type": "token", "id": tok, "hops": hops, "tokens_per_s": tps, "trip_tokens": len(new)})
+                            if len(out) >= max_new:
+                                return False
+                        return True
+
+                    try:
+                        # first trip: the prompt (and, after a heal, the tokens made so far)
+                        context = ids + out
+                        _, top, hops, dt = trip(context, 0, 1)
+                        stats["prefill_s"] += dt
+                        pos = len(context)
+                        tok = sample(top)
+                        if not give([tok], hops):
+                            done = True
                             break
-                        out.append(tok)
-                        tps = stats["decode_tokens"] / stats["decode_s"] if stats["decode_s"] > 0 else None
-                        emit({"type": "token", "id": tok, "hops": hops, "tokens_per_s": tps})
-                        feed = np.asarray([tok], dtype=np.int64)
-                    break
-                except LinkError as err:
-                    heals += 1
-                    stats["heals"] = heals
-                    who = failed.name if failed else "a device"
-                    if failed is not None and failed.kind == "remote":
-                        failed.state, failed.latency_ms, failed.error = "offline", None, str(err)
-                    self._invalidate(f"{who} failed")
-                    self.stats["heals"] += 1
-                    self.log("heal", f"{who} stopped answering. Splitting the model over the devices that are left "
-                                     f"and continuing from token {len(out)}.")
-                    emit({"type": "heal", "device": who, "at_token": len(out), "error": str(err)})
-                    if heals > 3:
-                        raise RuntimeError(f"Too many failures in one answer. Last: {err}") from err
-                finally:
-                    for d in chain:
-                        try:
-                            d.data.call({"op": "reset", "epoch": epoch, "session": session}, timeout=3)
-                        except LinkError:
-                            pass
+                        while True:
+                            if cancel is not None and cancel.is_set():
+                                emit({"type": "stopped"})
+                                return out, stats
+                            if self.next_plan is not None and self.next_plan.get("state") == "ready":
+                                failed[0] = None
+                                if self._switch(session, pos):
+                                    chain, epoch = list(self.chain), self.chain_epoch
+                                    emit({"type": "moved", "devices": [d.name for d in chain],
+                                          "layers": [[d.start, d.end] for d in chain]})
+                            k = min(kctl.want(), max_new - len(out) - 1)
+                            drafts, qs = drafter.propose(ids + out, k, temperature, rng) if guess and k > 0 else ([], None)
+                            feed = [out[-1]] + drafts
+                            kind, top, hops, dt = trip(feed, pos, len(feed) if drafts else 1)
+                            if drafts and kind != "topk_rows":  # the last device cannot check guesses: stop guessing
+                                guess, drafts = False, []
+                                kind, top, hops, dt2 = trip(feed[:1], pos, 1)
+                                dt += dt2
+                            if drafts:
+                                kept, nxt = verify(top, drafts, qs, temperature, rng)
+                                kctl.update(len(drafts), kept)
+                                self.spec_stats["drafted"] += len(drafts)
+                                self.spec_stats["kept"] += kept
+                                new = drafts[:kept] + [nxt]
+                            else:
+                                kept, new = 0, [sample(top)]
+                                kctl.made(1)
+                            pos += 1 + kept  # the last token and the kept guesses are now in every cache
+                            stats["decode_s"] += dt
+                            stats["decode_tokens"] += len(new)
+                            stats["trips"] = stats.get("trips", 0) + 1
+                            self.spec_stats["trips"] += 1
+                            self.spec_stats["tokens"] += len(new)
+                            if not give(new, hops):
+                                break
+                        done = True
+                    except LinkError as err:
+                        heals += 1
+                        stats["heals"] = heals
+                        who = failed[0].name if failed[0] else "a device"
+                        if failed[0] is not None and failed[0].kind == "remote":
+                            failed[0].state, failed[0].latency_ms, failed[0].error = "offline", None, str(err)
+                        self._invalidate(f"{who} failed")
+                        self.stats["heals"] += 1
+                        self.log("heal", f"{who} stopped answering. Splitting the model over the devices that are left "
+                                         f"and continuing from token {len(out)}.")
+                        emit({"type": "heal", "device": who, "at_token": len(out), "error": str(err)})
+                        if heals > 3:
+                            raise RuntimeError(f"Too many failures in one answer. Last: {err}") from err
+                    finally:
+                        for d in chain:
+                            try:
+                                d.data.call({"op": "reset", "epoch": epoch, "session": session}, timeout=3)
+                            except LinkError:
+                                pass
+            finally:
+                self.run_lock.release()
         finally:
             self.queue.leave(ticket)
-        if stats["decode_tokens"]:
+        if stats["decode_tokens"] and stats["decode_s"] > 0:
             self.stats["tokens_per_s"] = round(stats["decode_tokens"] / stats["decode_s"], 2)
+            self.stats["tokens_per_trip"] = round(stats["decode_tokens"] / max(stats.get("trips", 1), 1), 2)
         self.stats["answers"] += 1
         return out, stats
 
@@ -1136,6 +1475,12 @@ class Coordinator:
                 "stats": dict(self.stats),
                 "events": list(self.events[-20:]),
                 "downloads": dict(self.downloads),
+                "speculative": dict(self.spec, **self.spec_stats,
+                                    kept_share=round(self.spec_stats["kept"] / self.spec_stats["drafted"], 3)
+                                    if self.spec_stats["drafted"] else None),
+                "balance": {"on": self.balance,
+                            "moving": None if not self.next_plan else {"state": self.next_plan["state"],
+                                                                       "why": self.next_plan["why"]}},
                 "room": self.room_info(),
                 "discovery": dict(self.disc, port=discovery.DISCOVERY_PORT,
                                   lan=[ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]),
