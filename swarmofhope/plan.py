@@ -3,7 +3,7 @@
     python -m swarmofhope.plan --model ./Qwen2.5-0.5B-Instruct --mem 2,4,4
 
 prints one --layers range for each device and the memory each needs
-(float32 in memory, as the node loads it).
+(float32 in memory, or int8 with --weights int8, as the node loads it).
 """
 from __future__ import annotations
 
@@ -13,13 +13,21 @@ from .model import Config
 from .weights import WeightStore
 
 
-def layer_bytes(model_dir: str) -> tuple[list[int], int, int]:
-    """Bytes (as float32) of each layer, of the embedding, and of the final norm + head."""
-    return layer_bytes_from_store(WeightStore(model_dir), Config.load(model_dir))
+def layer_bytes(model_dir: str, weights: str = "float32") -> tuple[list[int], int, int]:
+    """Bytes in memory of each layer, of the embedding, and of the final norm + head."""
+    return layer_bytes_from_store(WeightStore(model_dir), Config.load(model_dir), weights)
 
 
-def layer_bytes_from_store(store: WeightStore, cfg: Config) -> tuple[list[int], int, int]:
-    f32 = lambda name: store.nbytes(name) * 4 // (2 if store.dtype(name) in ("BF16", "F16") else 4)
+def layer_bytes_from_store(store: WeightStore, cfg: Config, weights: str = "float32") -> tuple[list[int], int, int]:
+    """Bytes in memory, as a Stage keeps them: float32, or int8 matrices (one float32 scale per row)."""
+    def f32(name: str) -> int:
+        shape = store.shape(name)
+        n = 1
+        for k in shape:
+            n *= k
+        if weights == "int8" and len(shape) == 2:
+            return n + 4 * shape[0]
+        return 4 * n
     per = [0] * cfg.num_layers
     for name in store.names():
         if name.startswith("model.layers."):
@@ -52,10 +60,11 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True)
     ap.add_argument("--mem", required=True, help="free memory of each device in GB, for example 2,4,4")
+    ap.add_argument("--weights", choices=("float32", "int8"), default="float32", help="how devices keep the weights")
     args = ap.parse_args()
     mem = [float(v) for v in args.mem.split(",")]
-    per, embed, head = layer_bytes(args.model)
-    print(f"model: {len(per)} layers, {(sum(per) + embed + head) / 2**30:.2f} GB as float32")
+    per, embed, head = layer_bytes(args.model, args.weights)
+    print(f"model: {len(per)} layers, {(sum(per) + embed + head) / 2**30:.2f} GB as {args.weights}")
     for d, (s, e, b) in enumerate(split(per, embed, head, mem)):
         warn = "   TOO BIG for this device" if b / 2**30 > mem[d] else ""
         print(f"device {d + 1} ({mem[d]:g} GB free): --layers {s}:{e}   needs about {b / 2**30:.2f} GB{warn}")

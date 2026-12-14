@@ -248,6 +248,7 @@ class LocalModel:
     per_layer: list[int]
     embed: int
     head: int
+    int8_sizes: tuple = ()  # (per_layer, embed, head) with int8 weights
     tokenizer: object = None
     chat_format: str = "plain"
     stop_ids: set = field(default_factory=set)
@@ -256,9 +257,15 @@ class LocalModel:
     def total_bytes(self) -> int:
         return sum(self.per_layer) + self.embed + self.head
 
+    def sizes(self, weights: str) -> tuple[list[int], int, int]:
+        """Bytes in memory of each layer, the embedding and the head, for float32 or int8 weights."""
+        return self.int8_sizes if weights == "int8" and self.int8_sizes else (self.per_layer, self.embed, self.head)
+
     def public(self) -> dict:
+        per, embed, head = self.sizes("int8")
         return {"id": self.id, "name": display_name(self.id), "layers": self.cfg.num_layers,
-                "memory_gb": round(self.total_bytes / 2**30, 2), "family": self.cfg.model_type,
+                "memory_gb": round(self.total_bytes / 2**30, 2),
+                "memory_gb_int8": round((sum(per) + embed + head) / 2**30, 2), "family": self.cfg.model_type,
                 "chat": self.chat_format}
 
 
@@ -282,7 +289,8 @@ def load_local_model(folder: str, model_id: str) -> LocalModel:
     cfg = Config.from_dict(config, gen)
     store = WeightStore(folder)
     per, embed, head = layer_bytes_from_store(store, cfg)
-    m = LocalModel(model_id, folder, config, gen, cfg, store, per, embed, head)
+    m = LocalModel(model_id, folder, config, gen, cfg, store, per, embed, head,
+                   layer_bytes_from_store(store, cfg, "int8"))
     m.stop_ids = set(cfg.eos_ids)
     tp = os.path.join(folder, "tokenizer.json")
     if os.path.exists(tp):
@@ -393,6 +401,9 @@ class Coordinator:
         self.plan_state = "idle"  # idle | loading | ready | error
         self.plan_error = ""
         self.mode = "spread"  # spread: every enabled device; fewest: as few devices as fit
+        # How devices keep the weights. auto: float32 if the model fits, else int8 (a quarter of the memory).
+        self.weights = "auto"
+        self.chain_weights = ""  # what the devices of the chain use now
         self.events: list[dict] = []  # recent swarm events for the UI
         self.stats = {"tokens_per_s": None, "answers": 0, "heals": 0}
         self.downloads: dict[str, dict] = {}
@@ -935,7 +946,8 @@ class Coordinator:
         idle = d.info.get("idle_s")
         return bool(owner) and owner != self.local_host.id and (idle is None or idle < IDLE_S)
 
-    def make_plan(self) -> list[tuple[Device, int, int, int]]:
+    def make_plan(self) -> "Plan":
+        """Which device holds which layers, and if the devices keep the weights as float32 or int8."""
         m = self.model
         if m is None:
             raise RuntimeError("No model yet. Add a model first.")
@@ -951,8 +963,28 @@ class Coordinator:
         factor = lambda d: balance.power_factor(d.info.get("power")) if self.balance else 1.0
         weight = lambda d: budget(d) * factor(d)
 
+        # int8 only if every device can (an older worker keeps float32), and only when float32
+        # does not fit (auto), because int8 makes each token slower to compute
+        all_int8 = all("int8" in (d.info.get("features") or []) for d in devs)
+        tries = {"float32": ["float32"], "int8": ["int8"]}.get(self.weights, ["float32", "int8"])
+        tries = [w for w in tries if w == "float32" or all_int8] or ["float32"]
+        for w in tries:
+            plan = self._plan_for(devs, m.sizes(w), budget, factor, weight)
+            if plan:
+                return Plan(plan, w)
+        per, embed, head = m.sizes(tries[-1])
+        need = (sum(per) + embed + head) / 2**30
+        have = sum(budget(d) for d in self.candidates()) / 2**30
+        raise RuntimeError(f"Not enough memory: {display_name(m.id)} needs about {need:.1f} GB, "
+                           f"the swarm has {have:.1f} GB free. Add a device or pick a smaller model.")
+
+    def _plan_for(self, devs: list[Device], sizes: tuple, budget, factor, weight):
+        """The split for one weight format, or None if it does not fit."""
+        m = self.model
+        per, embed, head = sizes
+
         def fit(group: list[Device]):
-            parts = split_layers(m.per_layer, m.embed, m.head, [budget(d) for d in group],
+            parts = split_layers(per, embed, head, [budget(d) for d in group],
                                  [weight(d) for d in group])
             return [(d, s, e, b) for d, (s, e, b) in zip(group, parts)] if parts else None
 
@@ -976,10 +1008,7 @@ class Coordinator:
                     return plan
                 # drop the device with the least memory and try again
                 devs.remove(min(devs, key=budget))
-        need = m.total_bytes / 2**30
-        have = sum(budget(d) for d in self.candidates()) / 2**30
-        raise RuntimeError(f"Not enough memory: {display_name(m.id)} needs about {need:.1f} GB, "
-                           f"the swarm has {have:.1f} GB free. Add a device or pick a smaller model.")
+        return None
 
     def ensure_ready(self, on_event=None, timeout: float = 1800, _tries: int = 3) -> list[Device]:
         """Split the model over the devices and wait until each device has its layers."""
@@ -997,7 +1026,7 @@ class Coordinator:
                 d.start, d.end = s, e
         index = m.store.index()
         for d, s, e, b in plan:
-            h = self._assign_header("assign", m, index, d, s, e, epoch)
+            h = self._assign_header("assign", m, index, d, s, e, epoch, plan.weights)
             try:
                 d.ctrl.call(h, timeout=30)
             except LinkError as err:
@@ -1011,7 +1040,8 @@ class Coordinator:
                     return self.ensure_ready(on_event, timeout, _tries - 1)
                 self._fail_plan(f"{d.name} could not take layers {s}-{e - 1}: {err}")
         names = ", ".join(f"{d.name} {s}-{e - 1}" for d, s, e, _ in plan)
-        self.log("plan", f"Split {m.cfg.num_layers} layers over {len(plan)} device(s): {names}.")
+        kept = " The weights are kept as int8 to fit." if plan.weights == "int8" else ""
+        self.log("plan", f"Split {m.cfg.num_layers} layers over {len(plan)} device(s): {names}.{kept}")
         if on_event:
             on_event({"type": "plan", "devices": [d.name for d, *_ in plan]})
         t_end = time.time() + timeout
@@ -1036,13 +1066,15 @@ class Coordinator:
         with self.lock:
             self.chain = [d for d, *_ in plan]
             self.chain_epoch = epoch
+            self.chain_weights = plan.weights
             self.plan_state = "ready"
             self.next_plan = None
         self.log("plan", "Every device has its layers. Ready.")
         return self.chain
 
-    def _assign_header(self, op: str, m: "LocalModel", index: dict, d: Device, s: int, e: int, epoch: int) -> dict:
-        h = {"op": op, "epoch": epoch, "model": m.id, "start": s, "end": e, "config": m.config,
+    def _assign_header(self, op: str, m: "LocalModel", index: dict, d: Device, s: int, e: int, epoch: int,
+                       weights: str = "float32") -> dict:
+        h = {"op": op, "epoch": epoch, "model": m.id, "start": s, "end": e, "config": m.config, "weights": weights,
              "owner": self.local_host.id, "owner_name": self.local_host.name,
              "generation_config": m.generation_config}
         if d.kind == "local":
@@ -1083,7 +1115,7 @@ class Coordinator:
             return "no split fits"
         new = {d.id: (s, e) for d, s, e, _ in plan}
         moved = balance.layers_moved(old, new)
-        if new == old:
+        if new == old and plan.weights == self.chain_weights:
             return "balanced"
         if not force and moved < balance.min_move(m.cfg.num_layers) and set(new) == set(old):
             return "change too small"
@@ -1109,7 +1141,7 @@ class Coordinator:
         index = m.store.index()
         try:
             for d, s, e, _ in plan:
-                d.ctrl.call(self._assign_header("prepare", m, index, d, s, e, epoch), timeout=30)
+                d.ctrl.call(self._assign_header("prepare", m, index, d, s, e, epoch, plan.weights), timeout=30)
             t_end = time.time() + 900
             while True:
                 if self.next_plan is not np_:
@@ -1190,6 +1222,7 @@ class Coordinator:
             for d, s, e, _ in plan:
                 d.start, d.end = s, e
             self.chain, self.chain_epoch, self.plan_state = [d for d, *_ in plan], new_epoch, "ready"
+            self.chain_weights = plan.weights
             self.next_plan, self._switch_epoch = None, 0
             self.stats["moves"] += 1
             self.stats["last_move_ms"] = round((time.perf_counter() - t_switch) * 1000, 1)
@@ -1210,7 +1243,8 @@ class Coordinator:
 
     # ---- speculative decoding -----------------------------------------------------
     def set_speed(self, body: dict) -> None:
-        """Settings from /api/settings: speculative mode, draft model, guesses per round, battery-aware split."""
+        """Settings from /api/settings: speculative mode, draft model, guesses per round, weight format,
+        battery-aware split."""
         with self.lock:
             if body.get("speculative") in SPEC_MODES:
                 self.spec["mode"] = body["speculative"]
@@ -1219,6 +1253,9 @@ class Coordinator:
                 self._drafter_key = None
             if "draft_k" in body:
                 self.spec["k"] = max(1, min(8, int(body["draft_k"])))
+            if body.get("weights") in ("auto", "float32", "int8") and body["weights"] != self.weights:
+                self.weights = body["weights"]
+                self._invalidate("the weight format changed")
             if "balance" in body and bool(body["balance"]) != self.balance:
                 self.balance = bool(body["balance"])
                 self._last_move = 0.0
@@ -1478,6 +1515,7 @@ class Coordinator:
                 "speculative": dict(self.spec, **self.spec_stats,
                                     kept_share=round(self.spec_stats["kept"] / self.spec_stats["drafted"], 3)
                                     if self.spec_stats["drafted"] else None),
+                "weights": {"setting": self.weights, "in_use": self.chain_weights if self.chain else ""},
                 "balance": {"on": self.balance,
                             "moving": None if not self.next_plan else {"state": self.next_plan["state"],
                                                                        "why": self.next_plan["why"]}},
@@ -1485,6 +1523,14 @@ class Coordinator:
                 "discovery": dict(self.disc, port=discovery.DISCOVERY_PORT,
                                   lan=[ip for ip in sysinfo.lan_addresses() if not ip.startswith("127.")]),
             }
+
+
+class Plan(list):
+    """A split: (device, start, end, bytes) for each device, and the weight format of all of them."""
+
+    def __init__(self, parts, weights: str = "float32"):
+        super().__init__(parts)
+        self.weights = weights
 
 
 def _tensor_needed(name: str, start: int, end: int, cfg: Config, has_head: bool) -> bool:

@@ -815,6 +815,13 @@
       [["on", "Battery-aware", { balance: true }], ["off", "Memory only", { balance: false }]]));
     kids.push(el("p", { text: bal.on ? "A device on a low battery, a hot device or a busy device gets a smaller part. Parts move between devices while the model talks." :
       "Each device gets a part in proportion to its free memory." }));
+    var wt = status.weights || {};
+    kids.push(switcher("How devices keep the model", wt.setting || "auto",
+      [["auto", "Automatic", { weights: "auto" }], ["float32", "Full size", { weights: "float32" }], ["int8", "Compact", { weights: "int8" }]]));
+    var wtText = { auto: "The model is kept at full size when it fits, and compact (about a quarter of the memory) when it does not.",
+      float32: "The model is kept at full size: the fastest answers and the exact model, but bigger models need more devices.",
+      int8: "The model is kept compact: about a quarter of the memory, so bigger models fit, but each token takes longer to compute and the answers can differ a little." };
+    kids.push(el("p", { text: wtText[wt.setting || "auto"] + (wt.in_use ? " Now: " + (wt.in_use === "int8" ? "compact." : "full size.") : "") }));
     if (bal.moving) kids.push(notification("Moving parts of the model" + (bal.moving.why ? ": " + bal.moving.why : "") + "…", "info"));
     return el("div", {}, kids);
   }
