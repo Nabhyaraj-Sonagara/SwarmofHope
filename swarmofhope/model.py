@@ -7,6 +7,9 @@ Only numpy is needed, so a node can run on a laptop or on a phone.
 A Stage holds layers [start, end). The first stage also holds the token
 embedding. The last stage also holds the final norm and the output head.
 Each stage keeps its own KV cache for each session.
+
+A stage keeps its weights as float32, or as int8 (see QLinear), which needs about a
+quarter of the memory and computes more slowly.
 """
 from __future__ import annotations
 
@@ -96,6 +99,53 @@ def softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
     return e / np.sum(e, axis=axis, keepdims=True)
 
 
+WEIGHTS = ("float32", "int8")  # how a stage keeps its weight matrices in memory
+
+
+class QLinear:
+    """A weight matrix kept as int8, with one float32 scale for each output row.
+
+    It needs about a quarter of the memory of float32. `x @ w` works as with the float32
+    (in, out) matrix: the int8 rows are turned back into float32 only for the product, a
+    block at a time. `w[ids]` gives float32 rows, for the token embedding.
+    """
+
+    __array_ufunc__ = None  # so that `ndarray @ QLinear` calls __rmatmul__
+    BLOCK = 1 << 24  # most elements turned back into float32 at once (64 MB)
+
+    def __init__(self, w: np.ndarray):
+        """w: (out, in), as a Hugging Face file keeps a linear weight (or (vocab, hidden) for an embedding)."""
+        w = np.asarray(w, np.float32)
+        scale = np.abs(w).max(axis=1) / np.float32(127)
+        scale[scale == 0] = 1
+        self.q = np.clip(np.rint(w / scale[:, None]), -127, 127).astype(np.int8)
+        self.scale = scale.astype(np.float32)
+
+    @property
+    def nbytes(self) -> int:
+        return self.q.nbytes + self.scale.nbytes
+
+    def __rmatmul__(self, x: np.ndarray) -> np.ndarray:
+        rows_out, cols = self.q.shape
+        step = max(1, self.BLOCK // cols)
+        if step >= rows_out:
+            y = x @ self.q.astype(np.float32).T
+        else:  # a big matrix (the output head): turn back a block of rows at a time
+            y = np.empty(x.shape[:-1] + (rows_out,), np.float32)
+            for r in range(0, rows_out, step):
+                y[..., r : r + step] = x @ self.q[r : r + step].astype(np.float32).T
+        y *= self.scale
+        return y
+
+    def __getitem__(self, ids) -> np.ndarray:
+        return self.q[ids].astype(np.float32) * self.scale[ids][..., None]
+
+
+def _matrix(w: np.ndarray, weights: str):
+    """A linear weight (out, in) as this stage keeps it: float32 (in, out), or QLinear."""
+    return QLinear(w) if weights == "int8" else np.ascontiguousarray(w.T)
+
+
 class KVCache:
     """Keys and values for one layer, grown in place."""
 
@@ -121,9 +171,9 @@ class KVCache:
 
 
 class Layer:
-    def __init__(self, store: WeightStore, cfg: Config, i: int):
+    def __init__(self, store: WeightStore, cfg: Config, i: int, weights: str = "float32"):
         p = f"model.layers.{i}."
-        t = lambda n: np.ascontiguousarray(store.get(p + n).T)  # (in, out)
+        t = lambda n: _matrix(store.get(p + n), weights)  # used as (in, out)
         opt = lambda n: store.get(p + n) if (p + n) in store else None
         self.in_norm = store.get(p + "input_layernorm.weight")
         self.post_norm = store.get(p + "post_attention_layernorm.weight")
@@ -135,7 +185,7 @@ class Layer:
         self.cfg = cfg
 
     def nbytes(self) -> int:
-        return sum(v.nbytes for v in vars(self).values() if isinstance(v, np.ndarray))
+        return sum(v.nbytes for v in vars(self).values() if isinstance(v, (np.ndarray, QLinear)))
 
     def forward(self, x: np.ndarray, cos: np.ndarray, sin: np.ndarray, cache: KVCache) -> np.ndarray:
         cfg = self.cfg
@@ -196,14 +246,19 @@ class Stage:
     """Layers [start, end) of one model, plus embedding and/or head if it owns them."""
 
     def __init__(self, model_dir: str | None, start: int, end: int, max_sessions: int = 8,
-                 store=None, cfg: "Config | None" = None, progress=None, reuse: "Stage | None" = None):
+                 store=None, cfg: "Config | None" = None, progress=None, reuse: "Stage | None" = None,
+                 weights: str = "float32"):
         """Load from a local model folder, or from any store with get()/__contains__ (see weights.py).
 
         progress(done, total) is called after each tensor group loads, for a progress bar.
         reuse: a Stage of the same model that is already in memory. Its layers (and embedding
         and head) that this stage also needs are shared, not loaded again. A live re-split uses
         this, so that a device that keeps most of its layers needs little more memory.
+        weights: "float32" (exact) or "int8" (about a quarter of the memory, see QLinear).
         """
+        if weights not in WEIGHTS:
+            raise ValueError(f"weights must be one of {WEIGHTS}, not {weights!r}")
+        self.weights = weights
         self.cfg = cfg or Config.load(model_dir)
         if not (0 <= start < end <= self.cfg.num_layers):
             raise ValueError(f"layer range {start}:{end} is outside 0:{self.cfg.num_layers}")
@@ -212,7 +267,8 @@ class Stage:
         self.is_last = end == self.cfg.num_layers
         self.model_dir = model_dir
         if reuse is not None and (reuse.cfg.num_layers != self.cfg.num_layers
-                                  or reuse.cfg.hidden_size != self.cfg.hidden_size):
+                                  or reuse.cfg.hidden_size != self.cfg.hidden_size
+                                  or getattr(reuse, "weights", "float32") != weights):
             reuse = None
         if store is None and model_dir is not None:
             store = WeightStore(model_dir)
@@ -222,14 +278,18 @@ class Stage:
         tick(0, total)
         self.embed = None
         if self.is_first:
-            self.embed = reuse.embed if reuse is not None and reuse.is_first else store.get("model.embed_tokens.weight")
+            if reuse is not None and reuse.is_first:
+                self.embed = reuse.embed
+            else:
+                w = store.get("model.embed_tokens.weight")
+                self.embed = QLinear(w) if weights == "int8" else w
         tick(1, total)
         self.layers = []
         for i in range(start, end):
             if reuse is not None and reuse.start <= i < reuse.end:
                 self.layers.append(reuse.layers[i - reuse.start])
             else:
-                self.layers.append(Layer(store, self.cfg, i))
+                self.layers.append(Layer(store, self.cfg, i, weights))
             tick(1 + len(self.layers), total)
         self.final_norm = self.head = None
         if self.is_last:
@@ -238,10 +298,12 @@ class Stage:
             else:
                 self.final_norm = store.get("model.norm.weight")
                 if "lm_head.weight" in store and not self.cfg.tie_embeddings:
-                    w = store.get("lm_head.weight")
+                    self.head = _matrix(store.get("lm_head.weight"), weights)
+                elif isinstance(self.embed, QLinear):
+                    self.head = self.embed  # the same int8 matrix serves both
                 else:
                     w = self.embed if self.embed is not None else store.get("model.embed_tokens.weight")
-                self.head = np.ascontiguousarray(w.T)  # (hidden, vocab)
+                    self.head = _matrix(w, weights)  # used as (hidden, vocab)
         tick(total, total)
         self.load_seconds = time.time() - t0
         self.sessions: dict[str, list] = {}  # session -> one KVCache per layer (None: not imported yet)
@@ -250,8 +312,10 @@ class Stage:
     # ---- info -------------------------------------------------------------
     def nbytes(self) -> int:
         n = sum(layer.nbytes() for layer in self.layers)
+        seen = set()
         for a in (self.embed, self.final_norm, self.head):
-            if a is not None:
+            if a is not None and id(a) not in seen:
+                seen.add(id(a))
                 n += a.nbytes
         return n
 
@@ -267,6 +331,7 @@ class Stage:
             "eos_ids": list(self.cfg.eos_ids),
             "model_type": self.cfg.model_type,
             "weights_mb": round(self.nbytes() / 2**20, 1),
+            "weights": self.weights,
             "load_seconds": round(self.load_seconds, 2),
         }
 

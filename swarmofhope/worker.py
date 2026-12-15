@@ -14,7 +14,8 @@ cannot mix old work into a new answer.
 
 Requests (see protocol.py for the wire format):
     {"op": "info"} {"op": "ping"}
-    {"op": "assign", "epoch", "model", "start", "end", "config", "generation_config", "index", "weights_url"}
+    {"op": "assign", "epoch", "model", "start", "end", "config", "generation_config", "index", "weights_url",
+     "weights": "float32" | "int8"}
     {"op": "release"}
     {"op": "forward", "epoch", "session", "pos", "top_k"?, "all_logits"?} + array
     {"op": "reset", "epoch", "session"}
@@ -51,7 +52,12 @@ from .weights import RemoteWeightStore, WeightStore
 
 DEFAULT_PORT = 7100
 IDLE_S = 120  # a device lent to one swarm can go to another swarm after this many idle seconds
-FEATURES = ["verify", "prepare", "kv"]  # what this version can do (older workers send none)
+FEATURES = ["verify", "prepare", "kv", "int8"]  # what this version can do (older workers send none)
+
+
+def _weights(h: dict) -> str:
+    """How the app asks this device to keep its weights (older apps send nothing: float32)."""
+    return "int8" if h.get("weights") == "int8" else "float32"
 
 
 def top_k_pack(row: np.ndarray, top_k: int) -> np.ndarray:
@@ -136,7 +142,8 @@ class StageHost:
                 return {"ok": False, "error": f"stale epoch {epoch} (now {self.epoch})"}
             self.owner, self.owner_name, self.last_use = owner, owner_name, time.time()
             same = (self.stage is not None and self.state == "ready" and self.model == model
-                    and self.stage.start == start and self.stage.end == end)
+                    and self.stage.start == start and self.stage.end == end
+                    and self.stage.weights == _weights(h))
             self.epoch = epoch
             if same:
                 self.stage.sessions.clear()
@@ -169,7 +176,8 @@ class StageHost:
                     self.progress = done / max(total, 1)
                     self.fetched_mb = getattr(store, "fetched_bytes", 0) / 2**20
 
-            stage = Stage(None, int(h["start"]), int(h["end"]), store=store, cfg=cfg, progress=tick)
+            stage = Stage(None, int(h["start"]), int(h["end"]), store=store, cfg=cfg, progress=tick,
+                          weights=_weights(h))
             with self.lock:
                 if token != self._load_token:
                     return  # a newer assignment replaced this one
@@ -196,7 +204,8 @@ class StageHost:
             self._drop_next_locked()
             token = self._next_token
             self.next_state, self.next_epoch, self.next_model = "loading", epoch, model
-            base = self.stage if (self.stage is not None and self.state == "ready" and self.model == model) else None
+            base = self.stage if (self.stage is not None and self.state == "ready" and self.model == model
+                                  and self.stage.weights == _weights(h)) else None
 
         def load() -> None:
             try:
@@ -204,7 +213,7 @@ class StageHost:
                 need_store = base is None or start < base.start or end > base.end or (
                     end == cfg.num_layers and not base.is_last) or (start == 0 and not base.is_first)
                 store = self._store(h) if need_store else None
-                stage = Stage(None, start, end, store=store, cfg=cfg, reuse=base)
+                stage = Stage(None, start, end, store=store, cfg=cfg, reuse=base, weights=_weights(h))
                 with self.lock:
                     if token == self._next_token:
                         self.next_stage, self.next_state = stage, "ready"

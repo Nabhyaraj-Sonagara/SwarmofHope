@@ -83,9 +83,11 @@ def main() -> None:
     ap.add_argument("--layers", required=True, help="layer range, for example 0:12")
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=7001)
+    ap.add_argument("--weights", choices=("float32", "int8"), default="float32",
+                    help="keep the weights as float32, or as int8 (a quarter of the memory, slower)")
     args = ap.parse_args()
     start, end = (int(v) for v in args.layers.split(":"))
-    stage = Stage(args.model, start, end)
+    stage = Stage(args.model, start, end, weights=args.weights)
     info = stage.info()
     server = Server((args.host, args.port), Handler)
     server.stage = stage  # type: ignore[attr-defined]

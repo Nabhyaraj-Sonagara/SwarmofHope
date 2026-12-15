@@ -29,6 +29,8 @@ jobs:
         run: python -m tests.test_desktop
       - name: Guessing ahead and the battery-aware split (same answers, a live move)
         run: python -m tests.test_speculative_balance
+      - name: Compact (int8) weights
+        run: python -m tests.test_int8
       - name: Speed with and without guesses (tiny random model, simulated Wi-Fi)
         run: python tools/bench_speculative.py --small --tokens 32 --delays 0,5
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)

@@ -86,6 +86,9 @@ class WeightStore:
     def dtype(self, name: str) -> str:
         return self._where[name][1]["dtype"]
 
+    def shape(self, name: str) -> list[int]:
+        return list(self._where[name][1]["shape"])
+
 
 def decode(raw: bytes, dtype: str, shape: list[int], name: str = "") -> np.ndarray:
     """Turn the raw bytes of one safetensors tensor into a numpy array (floats become float32)."""

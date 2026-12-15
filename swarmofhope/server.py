@@ -8,7 +8,8 @@
     POST /api/devices/<id>         {"enabled": bool} lend or stop lending a device; {"remove": true}
     POST /api/plan                 split the model again now
     POST /api/settings             {"mode": "spread" | "fewest", "speculative": "auto" | "lookup" | "model" | "off",
-                                    "draft": model id, "draft_k": 1-8, "balance": bool}
+                                    "draft": model id, "draft_k": 1-8, "balance": bool,
+                                    "weights": "auto" | "float32" | "int8"}
     POST /api/models/select        {"id": ...}
     POST /api/models/download      {"repo": "owner/name"} from Hugging Face
     POST /api/join                 a worker or room member tells the room host where it is

@@ -178,6 +178,6 @@ Not measured yet:
 
 - The draft model runs only on the coordinator device. A draft model on another fast device would
   need one more message per round.
-- Int8 weights (planned before the freeze) make the memory budget bigger, so a draft model fits
-  more often.
+- Int8 weights (done: the "Compact" setting, see the README) make the memory budget bigger, so a
+  draft model fits more often. The draft model itself stays float32, for speed.
 - iPhone and iPad cannot report a battery to the app, because they do not run a worker.
