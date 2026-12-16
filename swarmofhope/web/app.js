@@ -720,7 +720,8 @@
       var list = el("div", { class: "list" });
       status.models.forEach(function (m) {
         list.appendChild(el("div", { class: "item", "aria-current": m.id === cur ? "true" : null }, [
-          el("div", { class: "item__text" }, [el("span", { class: "item__title", text: m.name }), el("span", { class: "item__sub", text: (m.layers || "?") + " layers · " + m.family + (m.supported ? "" : " · not supported") })]),
+          el("div", { class: "item__text" }, [el("span", { class: "item__title", text: m.name }), el("span", { class: "item__sub", text: (m.layers || "?") + " layers · " + m.family + (m.supported ? "" : " · not supported") + (m.incomplete ? " · download not finished" : "") })]),
+          m.incomplete ? button("Download again", { kind: "tertiary", size: "sm", icon: "download", disabled: member || busy, onclick: function () { api("/api/models/download", { repo: m.id.replace("--", "/") }).then(poll1).catch(alertErr); } }) :
           m.id === cur ? tag("In use", "blue") :
             button("Use", { kind: "tertiary", size: "sm", disabled: member || !m.supported || busy, onclick: function () { api("/api/models/select", { id: m.id }).then(poll1).catch(alertErr); } })
         ]));
@@ -730,7 +731,7 @@
     var dl = el("div", { class: "list" });
     status.suggested.forEach(function (s) {
       var st = status.downloads[s.repo];
-      var have = status.models.some(function (m) { return m.id === s.repo.replace("/", "--"); });
+      var have = status.models.some(function (m) { return m.id === s.repo.replace("/", "--") && !m.incomplete; });
       dl.appendChild(el("div", { class: "item" }, [
         el("div", { class: "item__text" }, [el("span", { class: "item__title", text: s.repo.split("/")[1] }), el("span", { class: "item__sub", text: s.note })]),
         have ? tag("Downloaded", "green") : st && st.state === "downloading" ? tag("Downloading", "blue") :

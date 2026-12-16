@@ -5,10 +5,12 @@ Set HF_TOKEN for gated models.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
 import shutil
+import time
 import urllib.parse
 import urllib.request
 
@@ -71,25 +73,74 @@ def download(repo: str, models_dir: str, progress=None) -> str:
     done = 0
     for name, size in files:
         dest = os.path.join(folder, name)
-        if os.path.exists(dest) and size and os.path.getsize(dest) == size:
+        if os.path.exists(dest) and size and os.path.getsize(dest) == size and not _cut_short(dest):
             done += size
             continue
         url = f"{HF}/{repo}/resolve/main/{urllib.parse.quote(name)}"
         tmp = dest + ".part"
-        with urllib.request.urlopen(_request(url), timeout=60) as r, open(tmp, "wb") as f:
-            while True:
-                chunk = r.read(1 << 20)
-                if not chunk:
-                    break
-                f.write(chunk)
-                done += len(chunk)
-                if progress:
-                    progress(done, total)
+        base = done
+        try:
+            _fetch(url, tmp, size, lambda got: progress and progress(base + got, total))
+        except BaseException:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+            raise
+        if name.endswith(".safetensors") and _cut_short(tmp):
+            os.remove(tmp)
+            raise IOError(f"{name} came down shorter than its own header says. Try the download again.")
         os.replace(tmp, dest)
+        done = base + os.path.getsize(dest)
     os.remove(marker)
     if progress:
         progress(total, total)
     return mid
+
+
+def _cut_short(path: str) -> bool:
+    from .weights import missing_bytes
+    try:
+        return missing_bytes(path) > 0
+    except Exception:
+        return True
+
+
+def _fetch(url: str, tmp: str, size: int, progress, tries: int = 5) -> None:
+    """Download url into tmp. A dropped connection goes on from where it stopped, up to `tries` times.
+
+    Python's HTTP client ends a read quietly when the connection drops, so the length is checked here.
+    """
+    if os.path.exists(tmp):
+        os.remove(tmp)  # a .part file from another run may be from another version of the file
+    for attempt in range(tries):
+        have = os.path.getsize(tmp) if os.path.exists(tmp) else 0
+        req = _request(url)
+        if have:
+            req.add_header("Range", f"bytes={have}-")
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if have and r.status != 206:  # the server sent the whole file again
+                    have = 0
+                expect = have + int(r.headers.get("Content-Length") or 0) if r.headers.get("Content-Length") else 0
+                with open(tmp, "ab" if have else "wb") as f:
+                    while True:
+                        chunk = r.read(1 << 20)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        have += len(chunk)
+                        progress(have)
+        except (OSError, http.client.HTTPException) as e:
+            if attempt == tries - 1:
+                raise IOError(f"the download stopped at {have / 2**20:.0f} MB: {e}") from e
+            time.sleep(min(2 ** attempt, 10))
+            continue
+        want = size or expect
+        if not want or have >= want:
+            if size and have != size:
+                raise IOError(f"got {have} bytes of {os.path.basename(tmp)[:-5]}, expected {size}")
+            return
+        time.sleep(min(2 ** attempt, 10))
+    raise IOError(f"the download kept stopping part way ({have / 2**20:.0f} of {want / 2**20:.0f} MB)")
 
 
 def remove(models_dir: str, mid: str) -> None:

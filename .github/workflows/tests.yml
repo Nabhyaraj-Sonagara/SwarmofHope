@@ -31,6 +31,8 @@ jobs:
         run: python -m tests.test_speculative_balance
       - name: Compact (int8) weights
         run: python -m tests.test_int8
+      - name: Cut-short model downloads (clear error, resume, download again)
+        run: python -m tests.test_download
       - name: Speed with and without guesses (tiny random model, simulated Wi-Fi)
         run: python tools/bench_speculative.py --small --tokens 32 --delays 0,5
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)
