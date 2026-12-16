@@ -217,3 +217,14 @@ body.locked { display: grid; place-items: center; min-height: 100vh; padding: va
   .side, .app.side-open .side { transition: none; }
   .msg--arrive, .bar__subtitle--busy::after { animation: none; }
 }
+
+/* Cut / Copy / Paste menu for the Mac window (app.js: copy and paste in the Mac window) */
+.edit-menu { position: fixed; z-index: 9600; min-width: 180px; padding: var(--cds-spacing-02) 0; background: var(--cds-layer-01);
+  border: 1px solid var(--cds-border-subtle-01); box-shadow: 0 2px 6px var(--cds-shadow); }
+.edit-menu__item { display: flex; align-items: center; justify-content: space-between; gap: var(--cds-spacing-05); width: 100%;
+  height: 32px; padding: 0 var(--cds-spacing-05); border: 0; background: none; color: var(--cds-text-primary);
+  font: inherit; font-size: var(--type-body-compact-size, 14px); text-align: left; cursor: default; }
+.edit-menu__item:hover:not(:disabled) { background: var(--cds-layer-hover-01); }
+.edit-menu__item:disabled { color: var(--cds-text-disabled); }
+.edit-menu__item kbd { font: inherit; color: var(--cds-text-secondary); }
+.edit-menu__item:disabled kbd { color: var(--cds-text-disabled); }

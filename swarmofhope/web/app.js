@@ -869,6 +869,101 @@
     send(field.value);
   });
 
+  // ---------------------------------------------------------------- copy and paste in the Mac window
+  // pywebview's macOS window drops the right-click menu and does not always pass Cmd+C, Cmd+V and
+  // Cmd+X to the page, and WebKit reads the clipboard only after a "Paste" prompt. In that window
+  // (and only there) desktop.py gives the page window.pywebview.api.clipboard_read/clipboard_write,
+  // and this handles the keys and a small Cut/Copy/Paste/Select all menu.
+  function nativeClipboard() {
+    var api = window.pywebview && window.pywebview.api;
+    return api && typeof api.clipboard_read === "function" && typeof api.clipboard_write === "function" ? api : null;
+  }
+  function isTextField(t) {
+    if (!t) return false;
+    if (t.tagName === "TEXTAREA") return !t.readOnly && !t.disabled;
+    if (t.tagName === "INPUT") return /^(text|search|url|email|password|tel|number)?$/i.test(t.getAttribute("type") || "") && !t.readOnly && !t.disabled;
+    return !!t.isContentEditable;
+  }
+  function hasCaret(t) { return t && (t.tagName === "TEXTAREA" || t.tagName === "INPUT") && typeof t.selectionStart === "number"; }
+  function selectedText() {
+    var a = document.activeElement;
+    if (hasCaret(a)) return a.value.slice(a.selectionStart, a.selectionEnd);
+    return String(window.getSelection() || "");
+  }
+  function insertText(t, text) {
+    t.focus();
+    if (document.execCommand("insertText", false, text)) return;  // keeps Undo working
+    if (hasCaret(t)) {
+      t.setRangeText(text, t.selectionStart, t.selectionEnd, "end");
+      t.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+  var edit = {
+    copy: function (api) { var text = selectedText(); if (text) api.clipboard_write(text); return !!text; },
+    cut: function (api) {
+      var t = document.activeElement, text = selectedText();
+      if (!isTextField(t) || !text) return false;
+      api.clipboard_write(text); t.focus(); document.execCommand("delete"); return true;
+    },
+    paste: function (api) {
+      var t = document.activeElement;
+      if (!isTextField(t)) return false;
+      Promise.resolve(api.clipboard_read()).then(function (text) { if (text) insertText(t, String(text)); });
+      return true;
+    },
+    selectAll: function () {
+      var t = document.activeElement;
+      if (hasCaret(t)) t.select();
+      else {
+        var area = $("thread") || document.body, r = document.createRange();
+        r.selectNodeContents(area);
+        var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+      }
+      return true;
+    }
+  };
+  document.addEventListener("keydown", function (e) {
+    var api = nativeClipboard();
+    if (!api || !e.metaKey || e.ctrlKey || e.altKey || e.isComposing) return;
+    var k = (e.key || "").toLowerCase(), t = document.activeElement, done = false;
+    if (k === "c" && !e.shiftKey) done = edit.copy(api);
+    else if (k === "x" && !e.shiftKey) done = edit.cut(api);
+    else if (k === "v" && !e.shiftKey) done = edit.paste(api);
+    else if (k === "a" && !e.shiftKey) done = edit.selectAll();
+    else if (k === "z" && isTextField(t)) done = document.execCommand(e.shiftKey ? "redo" : "undo") || true;
+    if (done) { e.preventDefault(); e.stopPropagation(); }
+  }, true);
+
+  var editMenu = null;
+  function closeEditMenu() { if (editMenu) { editMenu.remove(); editMenu = null; } }
+  document.addEventListener("contextmenu", function (e) {
+    var api = nativeClipboard();
+    if (!api) return;
+    e.preventDefault();
+    closeEditMenu();
+    var t = document.activeElement, field = isTextField(t) && (t === e.target || t.contains(e.target)), text = selectedText();
+    if (!field && isTextField(e.target)) { e.target.focus(); t = e.target; field = true; text = selectedText(); }
+    function item(label, keys, on, fn) {
+      return el("button", { type: "button", class: "edit-menu__item", role: "menuitem", disabled: !on,
+        onmousedown: function (ev) { ev.preventDefault(); },  // keep the selection and the focus
+        onclick: function () { closeEditMenu(); fn(api); } }, [el("span", { text: label }), el("kbd", { text: keys })]);
+    }
+    editMenu = el("div", { class: "edit-menu", role: "menu" }, [
+      item("Cut", "⌘X", field && !!text, edit.cut),
+      item("Copy", "⌘C", !!text, edit.copy),
+      item("Paste", "⌘V", field, edit.paste),
+      item("Select all", "⌘A", true, edit.selectAll)]);
+    document.body.appendChild(editMenu);
+    var w = editMenu.offsetWidth, h = editMenu.offsetHeight;
+    editMenu.style.left = Math.max(4, Math.min(e.clientX, window.innerWidth - w - 4)) + "px";
+    editMenu.style.top = Math.max(4, Math.min(e.clientY, window.innerHeight - h - 4)) + "px";
+  });
+  document.addEventListener("mousedown", function (e) { if (editMenu && !editMenu.contains(e.target)) closeEditMenu(); }, true);
+  document.addEventListener("keydown", function (e) { if (editMenu && e.key === "Escape") { e.stopPropagation(); closeEditMenu(); } }, true);
+  window.addEventListener("blur", closeEditMenu);
+  window.addEventListener("resize", closeEditMenu);
+  document.addEventListener("scroll", closeEditMenu, true);
+
   if ("serviceWorker" in navigator && window.isSecureContext) navigator.serviceWorker.register("/sw.js").catch(function () { });
   poll();
 })();
