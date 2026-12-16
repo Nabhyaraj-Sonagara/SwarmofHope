@@ -13,11 +13,11 @@ dependencies = ["numpy>=1.22"]
 
 [project.optional-dependencies]
 # The coordinator (the device that runs the app) needs tokenizers. Workers do not.
-app = ["tokenizers>=0.15"]
+app = ["tokenizers>=0.15,<1"]
 # The native Mac/Windows/Linux window. Without it the app opens in the browser.
-desktop = ["tokenizers>=0.15", "pywebview>=5"]
+desktop = ["tokenizers>=0.15,<1", "pywebview>=5"]
 # The stage 1 reference test against Hugging Face Transformers.
-test = ["tokenizers>=0.15", "torch", "transformers"]
+test = ["tokenizers>=0.15,<1", "torch", "transformers"]
 
 [project.scripts]
 swarmofhope = "swarmofhope.__main__:main"

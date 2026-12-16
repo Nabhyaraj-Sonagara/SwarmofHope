@@ -1,6 +1,6 @@
 # Swarm of Hope
 
-<img src="swarmofhope/web/icons/app-icon-512.png" width="96" height="96" alt="The Swarm of Hope mark: a star with six connected devices around it">
+<img src="swarmofhope/web/icons/app-icon-512.png" width="96" height="96" alt="The Swarm of Hope mark: the crystal structure of diamond, atoms locked together by bonds">
 
 Run one language model over many small devices on your own network.
 

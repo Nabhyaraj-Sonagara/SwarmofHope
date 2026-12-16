@@ -1,19 +1,25 @@
 """Draw the Swarm of Hope mark and write every icon file. Needs Pillow.
 
-The mark: a 4-point star (the light, "hope") with six dots around it (the devices of the
-swarm), and thin lines that join each dot to the next (the devices work on one model).
-White on Carbon Blue 60.
+The mark: the crystal structure of diamond. One cubic unit cell, seen at an angle: 18 carbon
+atoms (the devices of the swarm), each inner atom joined to four neighbours by a bond (the
+devices hold one model together), inside a thin cube. Diamond is the hardest natural
+material because every atom is locked into this network; the swarm is strong the same way.
+Atoms and bonds further back are drawn darker, so the cell reads as 3D. White on Carbon
+Blue 60.
 
 Two tiles:
-- square: full square, the mark in the middle 70 %. mark.svg, icon-*.png, apple-touch-icon.png
+- square: full square, the mark in the middle 72 %. mark.svg, icon-*.png, apple-touch-icon.png
 - app:    rounded square with a 10 % clear margin, as macOS app icons. app-icon-*.png, icon.ico
 
-At 32 px and less the drawing has no lines and larger dots, so that it stays clear.
+At 32 px and less the drawing is one eighth of the cell: one atom with its four bonds (the
+tetrahedron that diamond is built from), with no cube, so that it stays clear. mark.svg is
+this small drawing too, because the app shows it at 16 to 32 px (favicon, header, chat).
 
     python tools/make_icons.py
 """
 from __future__ import annotations
 
+import itertools
 import math
 import os
 
@@ -21,73 +27,125 @@ from PIL import Image, ImageDraw
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "swarmofhope", "web", "icons")
-BLUE, WHITE, CLEAR = (15, 98, 254, 255), (255, 255, 255, 255), (0, 0, 0, 0)
+BLUE, WHITE, CLEAR = (15, 98, 254), (255, 255, 255), (0, 0, 0, 0)
 BLUE_HEX = "#0f62fe"
 
-# The mark on a 32-unit grid, centred on (16, 16).
-C = 16.0
-STAR_OUT, STAR_IN = 5.6, 1.7   # star points and the inner corners between them
-RING = 11.0                    # the six dots are on this circle; the first dot is at the top
-DOT = 2.2                      # dot radius
-LINE = 1.0                     # line width
-GAP = 0.9                      # space between a line and a dot
-SMALL_RING, SMALL_DOT = 10.6, 2.9  # 32 px and less: no lines, larger dots
-EXTENT = RING + DOT            # the mark reaches this far from the centre
-SQUARE_FILL = 0.70             # the mark's width in the square tile
-APP_MARGIN, APP_RADIUS, APP_FILL = 0.10, 0.225, 0.64  # app tile: margin, corner radius, mark width (of the tile body)
-SMALL_MARGIN, SMALL_FILL = 0.04, 0.80  # app tile at 32 px and less: so that each dot is 2 px or more
+# The cell, in quarters of the cube side: corners, face centres and four inner atoms.
+CELL = 4
+TURN, TILT = 20.0, 20.0        # view: degrees about the vertical axis, then about the horizontal one
+SMALL_TURN, SMALL_TILT = -30.0, 25.0  # view of the small drawing: its four bonds point four clear ways
+ATOM, BOND, EDGE = 0.36, 0.17, 0.06  # atom radius, bond width, cube edge width (cell units)
+SHADE_BACK = 0.45              # the furthest atom is this far from blue to white; the nearest is white
+EDGE_SHADE = 0.38              # cube edges
+SMALL_ATOM, SMALL_BOND = 0.36, 0.20  # 32 px and less: the tetrahedron, in its own cell of side 2
+SQUARE_FILL = 0.72             # the mark's width in the square tile
+APP_MARGIN, APP_RADIUS, APP_FILL = 0.10, 0.225, 0.70  # app tile: margin, corner radius, mark width (of the tile body)
+SMALL_MARGIN, SMALL_FILL = 0.04, 0.84  # app tile at 32 px and less
+SMALL_AT = 32                  # this many px and less: the small drawing
 
 
-def star_points(cx: float = C, cy: float = C) -> list[tuple[float, float]]:
-    pts = []
-    for i in range(8):
-        a = math.radians(-90 + i * 45)
-        r = STAR_OUT if i % 2 == 0 else STAR_IN
-        pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
-    return pts
+def is_site(p: tuple[int, int, int]) -> bool:
+    """Diamond cubic: the face-centred cubic sites, and the same shifted by a quarter diagonal."""
+    if all(c % 2 == 0 for c in p):
+        return sum(p) % 4 == 0
+    if all(c % 2 == 1 for c in p):
+        return sum(p) % 4 == 3
+    return False
 
 
-def dot_centres(ring: float = RING) -> list[tuple[float, float]]:
-    return [(C + ring * math.cos(math.radians(-90 + k * 60)), C + ring * math.sin(math.radians(-90 + k * 60)))
-            for k in range(6)]
+def structure(small: bool):
+    """Atoms, bonds and cube edges, in cell units with the cube centre at 0."""
+    side = 2 if small else CELL
+    atoms = [p for p in itertools.product(range(side + 1), repeat=3) if is_site(p)]
+    bonds = [(a, b) for a, b in itertools.combinations(atoms, 2) if sum((i - j) ** 2 for i, j in zip(a, b)) == 3]
+    corners = list(itertools.product((0, side), repeat=3))
+    edges = [] if small else [(a, b) for a, b in itertools.combinations(corners, 2)
+                              if sum(i != j for i, j in zip(a, b)) == 1]
+    h = side / 2
+    move = lambda p: tuple(c - h for c in p)
+    return [move(a) for a in atoms], [(move(a), move(b)) for a, b in bonds], [(move(a), move(b)) for a, b in edges]
 
 
-def line_segments() -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    """Each dot to the next, cut short by the dot radius and the gap at both ends."""
-    dots = dot_centres()
-    segs = []
-    for k in range(6):
-        (x0, y0), (x1, y1) = dots[k], dots[(k + 1) % 6]
-        dx, dy = x1 - x0, y1 - y0
-        n = math.hypot(dx, dy)
-        cut = (DOT + GAP) / n
-        segs.append(((x0 + dx * cut, y0 + dy * cut), (x1 - dx * cut, y1 - dy * cut)))
-    return segs
+def view(p: tuple[float, float, float], small: bool) -> tuple[float, float, float]:
+    """Turn, then tilt, then look along z: x right, y down, z towards the viewer."""
+    x, y, z = p
+    a, b = math.radians(SMALL_TURN if small else TURN), math.radians(SMALL_TILT if small else TILT)
+    x, z = math.cos(a) * x + math.sin(a) * z, -math.sin(a) * x + math.cos(a) * z
+    y, z = math.cos(b) * y - math.sin(b) * z, math.sin(b) * y + math.cos(b) * z
+    return x, -y, z
 
 
-def draw_mark(d: ImageDraw.ImageDraw, ox: float, oy: float, u: float, small: bool) -> None:
-    """Draw the mark with its grid origin at (ox, oy) and u pixels for each grid unit."""
-    def p(x: float, y: float) -> tuple[float, float]:
-        return ox + x * u, oy + y * u
+def shapes(small: bool):
+    """The drawing, back to front: ("edge"|"bond", (x0, y0), (x1, y1), shade) and ("atom", (x, y), r, shade).
 
-    d.polygon([p(x, y) for x, y in star_points()], fill=WHITE)
-    ring, dot = (SMALL_RING, SMALL_DOT) if small else (RING, DOT)
-    for x, y in dot_centres(ring):
-        a, b = p(x - dot, y - dot)
-        c, e = p(x + dot, y + dot)
-        d.ellipse((a, b, c, e), fill=WHITE)
-    if not small:
-        w = max(1, round(LINE * u))
-        for (x0, y0), (x1, y1) in line_segments():
-            d.line([p(x0, y0), p(x1, y1)], fill=WHITE, width=w)
+    Coordinates are in cell units around (0, 0); shade 0 is blue and 1 is white.
+    """
+    atoms, bonds, edges = structure(small)
+    zs = [view(a, small)[2] for a in atoms]
+    lo, hi = min(zs), max(zs)
+    shade = lambda z: SHADE_BACK + (1 - SHADE_BACK) * (z - lo) / (hi - lo)
+    r = SMALL_ATOM if small else ATOM
+    items = []
+    for a, b in edges:
+        pa, pb = view(a, small), view(b, small)
+        items.append((-1e9, ("edge", pa[:2], pb[:2], EDGE_SHADE)))  # always behind
+    for a, b in bonds:
+        pa, pb = view(a, small), view(b, small)
+        z = (pa[2] + pb[2]) / 2
+        items.append((z, ("bond", pa[:2], pb[:2], shade(z))))
+    for a in atoms:
+        x, y, z = view(a, small)
+        items.append((z + 0.01, ("atom", (x, y), r, shade(z))))
+    items.sort(key=lambda t: t[0])
+    return [s for _, s in items]
+
+
+def extent(small: bool) -> float:
+    """How far the drawing reaches from its centre, the larger of across and down."""
+    xs, ys = [], []
+    for s in shapes(small):
+        if s[0] == "atom":
+            (x, y), r = s[1], s[2]
+            xs += [x - r, x + r]
+            ys += [y - r, y + r]
+        else:
+            for x, y in s[1:3]:
+                xs.append(x)
+                ys.append(y)
+    return max(max(map(abs, xs)), max(map(abs, ys)))
+
+
+def colour(t: float) -> tuple[int, int, int, int]:
+    return tuple(round(BLUE[i] + (WHITE[i] - BLUE[i]) * t) for i in range(3)) + (255,)
+
+
+def hex_colour(t: float) -> str:
+    return "#%02x%02x%02x" % colour(t)[:3]
+
+
+def draw_mark(d: ImageDraw.ImageDraw, cx: float, cy: float, width: float, small: bool) -> None:
+    """Draw the mark centred on (cx, cy), `width` pixels across."""
+    u = width / (2 * extent(small))
+    p = lambda x, y: (cx + x * u, cy + y * u)
+    bond = SMALL_BOND if small else BOND
+    for s in shapes(small):
+        if s[0] == "atom":
+            (x, y), r, t = s[1], s[2], s[3]
+            d.ellipse((*p(x - r, y - r), *p(x + r, y + r)), fill=colour(t))
+        else:
+            w = max(1, round((EDGE if s[0] == "edge" else bond) * u))
+            d.line([p(*s[1]), p(*s[2])], fill=colour(s[3]), width=w)
+            if s[0] == "bond":  # round ends, so that bonds meet cleanly under the atoms
+                for x, y in (s[1], s[2]):
+                    a, b = p(x, y)
+                    d.ellipse((a - w / 2, b - w / 2, a + w / 2, b + w / 2), fill=colour(s[3]))
 
 
 def square(size: int) -> Image.Image:
     s = 4  # draw large, then scale down for smooth edges
     big = size * s
-    img = Image.new("RGBA", (big, big), BLUE)
-    u = big * SQUARE_FILL / (2 * EXTENT)
-    draw_mark(ImageDraw.Draw(img), big / 2 - C * u, big / 2 - C * u, u, small=size <= 32)
+    img = Image.new("RGBA", (big, big), BLUE + (255,))
+    draw_mark(ImageDraw.Draw(img), big / 2, big / 2, big * SQUARE_FILL, small=size <= SMALL_AT)
     return img.resize((size, size), Image.LANCZOS)
 
 
@@ -96,34 +154,35 @@ def app(size: int) -> Image.Image:
     big = size * s
     img = Image.new("RGBA", (big, big), CLEAR)
     d = ImageDraw.Draw(img)
-    small = size <= 32
+    small = size <= SMALL_AT
     m = big * (SMALL_MARGIN if small else APP_MARGIN)
     body = big - 2 * m
-    d.rounded_rectangle((m, m, big - m, big - m), radius=body * APP_RADIUS, fill=BLUE)
-    u = body * (SMALL_FILL if small else APP_FILL) / (2 * EXTENT)
-    draw_mark(d, big / 2 - C * u, big / 2 - C * u, u, small=small)
+    d.rounded_rectangle((m, m, big - m, big - m), radius=body * APP_RADIUS, fill=BLUE + (255,))
+    draw_mark(d, big / 2, big / 2, body * (SMALL_FILL if small else APP_FILL), small=small)
     return img.resize((size, size), Image.LANCZOS)
 
 
-def svg() -> str:
-    """The square tile as SVG, from the same numbers."""
-    k = 32 * SQUARE_FILL / (2 * EXTENT)
-    t = 16 - C * k
-    f = lambda v: f"{v:.3f}".rstrip("0").rstrip(".")
-    star = " ".join(f"{f(x)},{f(y)}" for x, y in star_points())
-    dots = "\n    ".join(f'<circle cx="{f(x)}" cy="{f(y)}" r="{f(DOT)}"/>' for x, y in dot_centres())
-    lines = "\n      ".join(f'<line x1="{f(a[0])}" y1="{f(a[1])}" x2="{f(b[0])}" y2="{f(b[1])}"/>'
-                            for a, b in line_segments())
+def svg(small: bool = True) -> str:
+    """The square tile as SVG, from the same numbers. The app shows it at 16 to 32 px, so it is the small drawing."""
+    k = 32 * SQUARE_FILL / (2 * extent(small))
+    f = lambda v: f"{(v if abs(v) >= 5e-4 else 0.0):.3f}".rstrip("0").rstrip(".")
+    out = []
+    for s in shapes(small):
+        if s[0] == "atom":
+            (x, y), r, t = s[1], s[2], s[3]
+            out.append(f'<circle cx="{f(x)}" cy="{f(y)}" r="{f(r)}" fill="{hex_colour(t)}"/>')
+        else:
+            w = EDGE if s[0] == "edge" else (SMALL_BOND if small else BOND)
+            (x0, y0), (x1, y1) = s[1], s[2]
+            out.append(f'<line x1="{f(x0)}" y1="{f(y0)}" x2="{f(x1)}" y2="{f(y1)}" '
+                       f'stroke="{hex_colour(s[3])}" stroke-width="{f(w)}"/>')
+    body = "\n    ".join(out)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
   <title>Swarm of Hope</title>
-  <!-- Written by tools/make_icons.py: a star (the light) with six devices around it. -->
+  <!-- Written by tools/make_icons.py: a carbon atom bonded to four others, the building block of diamond. -->
   <rect width="32" height="32" fill="{BLUE_HEX}"/>
-  <g transform="translate({f(t)} {f(t)}) scale({f(k)})" fill="#ffffff">
-    <polygon points="{star}"/>
-    {dots}
-    <g stroke="#ffffff" stroke-width="{f(LINE)}" stroke-linecap="round" fill="none">
-      {lines}
-    </g>
+  <g transform="translate(16 16) scale({f(k)})" stroke-linecap="round">
+    {body}
   </g>
 </svg>
 """

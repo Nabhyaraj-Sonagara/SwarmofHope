@@ -185,19 +185,23 @@ with PlistBuddy.
 
 #### A3. The mark
 
-The mark shows a light with the devices of a swarm around it:
+The mark is the crystal structure of diamond: a strongly linked network. (It replaced the
+first mark, a 4-point star with six dots, in December 2026.)
 
-- a 4-point star in the middle: the light, "hope";
-- six dots on a circle around the star: the devices;
-- six thin lines that join each dot to the next: the devices work on one model.
+- one cubic unit cell of diamond, seen at an angle: the atoms are the devices of the swarm;
+- every inner atom is bonded to four neighbours: the devices hold one model together, and
+  the network is strong the way diamond is hard;
+- a thin cube outlines the cell; atoms and bonds further back are darker, so it reads as 3D.
 
 White on Carbon Blue 60 (`#0f62fe`, [IBM Carbon](https://carbondesignsystem.com/)), as
-the old mark. `tools/make_icons.py` writes all files, `mark.svg` too, from one set of
-numbers. At 32 px and less it draws no lines, larger dots and a smaller margin (Goal 4).
+the old mark. `tools/make_icons.py` computes the atoms from the diamond lattice and writes
+all files from one set of numbers. At 32 px and less it draws one atom with its four bonds
+(the tetrahedron diamond is built from) and a smaller margin (Goal 4); `mark.svg` is this
+small drawing, because the app shows it at 16 to 32 px.
 
 | Tile | Shape | Files | Use |
 |---|---|---|---|
-| Square | Full square, mark in the middle 70 % | `mark.svg`, `icon-1024.png`, `icon-512.png`, `icon-192.png`, `apple-touch-icon.png` | Favicon, header, chat avatar, PWA, iPhone home screen |
+| Square | Full square, mark in the middle 72 % | `mark.svg` (small drawing), `icon-1024.png`, `icon-512.png`, `icon-192.png`, `apple-touch-icon.png` | Favicon, header, chat avatar, PWA, iPhone home screen |
 | App | Rounded square (radius 22.5 % of its side) with a 10 % clear margin, as macOS app icons | `app-icon-1024.png`, `app-icon-512.png`, `icon.ico` (16 to 256 px) | Dock, `.icns`, Windows window and shortcut, Linux launcher |
 
 The answer avatar in the chat shows `mark.svg` in place of the Carbon `flow` icon.
