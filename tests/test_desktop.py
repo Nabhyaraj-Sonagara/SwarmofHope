@@ -8,6 +8,7 @@ Checks:
   5. the server records polls from this device
   6. the app's own name and icon: _identity() before `import webview`, icon passed to start(),
      the retry order for an older pywebview, and every icon file with its sizes
+  7. copy and paste in the Mac window: the clipboard bridge the page calls (a real round trip on macOS)
 
 Opens no real window or browser. Runs on Linux, macOS and Windows.   Run:  python -m tests.test_desktop
 """
@@ -178,6 +179,7 @@ def main() -> int:
     class FakeWebview(types.ModuleType):
         def create_window(self, title, url, **kw):
             order.append(("window", title))
+            windows.append(dict(kw))
 
         def start(self, **kw):
             starts.append(dict(kw))
@@ -186,7 +188,7 @@ def main() -> int:
             if kw and fail_all[0]:
                 raise TypeError("unexpected keyword argument")
 
-    fail_icon, fail_all = [False], [False]
+    fail_icon, fail_all, windows = [False], [False], []
     real_identity, real_mod = desktop._identity, sys.modules.get("webview")
 
     def fake_identity():
@@ -199,6 +201,11 @@ def main() -> int:
         ok = desktop._webview("http://x/")
         check("the window opens with the app's name", ok and ("window", APP_NAME) in order, order)
         check("_identity() runs before the window", order and order[0][0] == "identity", order)
+        api = windows[0].get("js_api") if windows else None
+        if sys.platform == "darwin":
+            check("macOS: the window gets the clipboard (copy and paste)", isinstance(api, desktop.Clipboard), windows)
+        else:
+            check("not macOS: the window keeps its own copy and paste", api is None, windows)
         check("start() gets the icon", starts and starts[0].get("icon") == desktop.window_icon(), starts)
         starts.clear(); fail_icon[0] = True
         desktop._webview("http://x/")
@@ -220,6 +227,25 @@ def main() -> int:
         check("_identity() never raises", False, repr(e))
     if sys.platform == "win32":
         check("Windows: the window gets its own taskbar group", "app-id" in steps, steps)
+
+    print("7. copy and paste in the Mac window")
+    clip = desktop.Clipboard()
+    check("the page sees clipboard_read and clipboard_write", callable(getattr(clip, "clipboard_read", None))
+          and callable(getattr(clip, "clipboard_write", None)))
+    check("js_api() is the clipboard on macOS only", (desktop.js_api() is not None) == (sys.platform == "darwin"))
+    if sys.platform == "darwin":
+        saved = clip.clipboard_read()
+        text = "Swarm of Hope \u2014 copy test \u2728"
+        wrote = clip.clipboard_write(text)
+        back = clip.clipboard_read()
+        clip.clipboard_write(saved)
+        check("macOS: a copy comes back on paste", wrote and back == text, repr(back))
+    web = os.path.join(ROOT, "swarmofhope", "web")
+    with open(os.path.join(web, "app.js")) as f:
+        js = f.read()
+    check("app.js uses the clipboard API for Cmd+C, Cmd+X, Cmd+V", "clipboard_read" in js and "clipboard_write" in js
+          and 'k === "v"' in js and 'k === "c"' in js and 'k === "x"' in js)
+    check("app.js has its own Cut/Copy/Paste menu", "contextmenu" in js and "edit-menu" in js)
 
     def png_size(path):
         with open(path, "rb") as f:

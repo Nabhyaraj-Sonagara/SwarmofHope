@@ -155,6 +155,56 @@ def _identity() -> list[str]:
     return done
 
 
+class Clipboard:
+    """Copy and paste for the macOS window. The page calls it as window.pywebview.api.
+
+    pywebview's WKWebView on macOS drops the right-click menu (Copy, Paste) and does not
+    always pass Cmd+C, Cmd+V and Cmd+X on to the page, and WebKit lets a page read the
+    clipboard only after a "Paste" prompt. So app.js handles those keys and its own
+    right-click menu in the window, and reads and writes the clipboard through here.
+    """
+
+    def clipboard_read(self) -> str:
+        try:
+            from AppKit import NSPasteboard, NSPasteboardTypeString  # PyObjC comes with pywebview on macOS
+
+            return str(NSPasteboard.generalPasteboard().stringForType_(NSPasteboardTypeString) or "")
+        except Exception:
+            pass
+        try:
+            out = subprocess.run(["pbpaste"], capture_output=True, timeout=5, env=_utf8_env()).stdout
+            return out.decode("utf-8", "replace")
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    def clipboard_write(self, text: str) -> bool:
+        text = "" if text is None else str(text)
+        try:
+            from AppKit import NSPasteboard, NSPasteboardTypeString
+
+            board = NSPasteboard.generalPasteboard()
+            board.clearContents()
+            if board.setString_forType_(text, NSPasteboardTypeString):
+                return True
+        except Exception:
+            pass
+        try:
+            subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=5, env=_utf8_env(), check=True)
+            return True
+        except (OSError, subprocess.SubprocessError):
+            return False
+
+
+def _utf8_env() -> dict:
+    return dict(os.environ, LANG="en_US.UTF-8", LC_ALL="en_US.UTF-8")
+
+
+def js_api():
+    """The object the page reaches as window.pywebview.api: the clipboard on macOS, none elsewhere
+    (Edge WebView2 on Windows and GTK/Qt on Linux keep their own copy and paste)."""
+    return Clipboard() if sys.platform == "darwin" else None
+
+
 def _start(webview, kw: dict) -> None:
     """webview.start() with all options, then without icon, then with none (an older pywebview)."""
     tries = [kw, {k: v for k, v in kw.items() if k != "icon"}, {}]
@@ -176,7 +226,9 @@ def _webview(url: str) -> bool:
     from . import sysinfo
 
     try:
-        webview.create_window(APP_NAME, url, width=1280, height=820, min_size=(380, 560))
+        api = js_api()
+        win = {"js_api": api} if api is not None else {}
+        webview.create_window(APP_NAME, url, width=1280, height=820, min_size=(380, 560), **win)
         kw = {"private_mode": False, "storage_path": os.path.join(sysinfo.data_dir(), "window"), "icon": window_icon()}
         if sys.platform == "win32":
             kw["gui"] = "edgechromium"
