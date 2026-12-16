@@ -9,7 +9,8 @@ The web app uses the IBM Carbon Design System (v11). There is no build step.
   a bottom border, a 48px UI shell header, a side nav, modals, inline notifications, tags,
   progress bars and a content switcher.
 - Icons are paths from `@carbon/icons` 11.93.0 (Apache License 2.0), in `swarmofhope/web/app.js`.
-  The app mark (`web/icons/mark.svg`) is the Carbon "flow" icon on Carbon blue 60.
+  The app mark is the crystal structure of diamond, white on Carbon blue 60 (see
+  `tools/make_icons.py`).
 - Typography is SwarmofHope's own, not IBM Plex: Cormorant Garamond for display text
   (bundled in `web/fonts`, SIL Open Font License), the system sans for body text and the
   system monospace for codes.

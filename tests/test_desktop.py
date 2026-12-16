@@ -237,8 +237,8 @@ def main() -> int:
     check("icon.ico has 16 to 256 px", kind == 1 and sizes == [16, 24, 32, 48, 64, 128, 256], sizes)
     with open(os.path.join(icons, "mark.svg")) as f:
         svg = f.read()
-    check("mark.svg is the new mark", "<title>Swarm of Hope</title>" in svg and svg.count("<circle") == 6
-          and svg.count("<line") == 6 and "<polygon" in svg)
+    check("mark.svg is the diamond mark", "<title>Swarm of Hope</title>" in svg and "diamond" in svg
+          and svg.count("<circle") == 5 and svg.count("<line") == 4)
     check("the window icon file exists", os.path.isfile(desktop.window_icon()))
     print("ALL PASS" if not failures else f"{failures} FAILED")
     return 1 if failures else 0
