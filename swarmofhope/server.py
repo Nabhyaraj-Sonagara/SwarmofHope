@@ -609,7 +609,7 @@ def _download(c: Coordinator, repo: str) -> None:
         mid = hub.download(repo, c.models_dir, prog)
         st["state"] = "done"
         c.log("model", f"Downloaded {repo}.")
-        if c.model is None:
+        if c.model is None or c.model.id == mid:  # a finished re-download: read the whole files again
             c.select_model(mid)
     except Exception as e:
         st["state"], st["error"] = "error", f"{type(e).__name__}: {e}"

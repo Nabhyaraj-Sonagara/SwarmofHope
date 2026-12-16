@@ -31,6 +31,57 @@ def _read_header(path: str) -> tuple[dict, int]:
     return header, 8 + n
 
 
+class IncompleteModel(ValueError):
+    """A .safetensors file is shorter than its own header says: the download stopped part way."""
+
+
+def missing_bytes(path: str) -> int:
+    """How many bytes the .safetensors file at path lacks (0 when it is whole)."""
+    header, start = _read_header(path)
+    need = start + max((info["data_offsets"][1] for info in header.values()), default=0)
+    return max(0, need - os.path.getsize(path))
+
+
+_checked: dict[str, tuple[tuple, bool]] = {}  # file -> ((size, mtime), cut short?)
+
+
+def incomplete_files(model_dir: str) -> list[str]:
+    """The .safetensors files in model_dir that are cut short (or cannot be read at all)."""
+    bad = []
+    for name in sorted(os.listdir(model_dir)):
+        if not name.endswith(".safetensors"):
+            continue
+        path = os.path.join(model_dir, name)
+        try:
+            st = os.stat(path)
+            sig = (st.st_size, st.st_mtime_ns)
+            if path in _checked and _checked[path][0] == sig:
+                short = _checked[path][1]
+            else:
+                short = missing_bytes(path) > 0
+                _checked[path] = (sig, short)
+        except (OSError, ValueError, KeyError, struct.error):
+            short = True
+        if short:
+            bad.append(name)
+    index_path = os.path.join(model_dir, "model.safetensors.index.json")
+    if os.path.exists(index_path):
+        try:
+            with open(index_path) as f:
+                listed = set(json.load(f)["weight_map"].values())
+            bad += sorted(n for n in listed if not os.path.exists(os.path.join(model_dir, n)))
+        except (OSError, ValueError, KeyError):
+            bad.append("model.safetensors.index.json")
+    return bad
+
+
+def _incomplete(model_dir: str, name: str, have: int, need: int) -> IncompleteModel:
+    model = os.path.basename(os.path.normpath(model_dir))
+    size = f" ({have / 2**20:.0f} of {need / 2**20:.0f} MB)" if need else ""
+    return IncompleteModel(f"{name} of {model} is incomplete{size}: the download stopped part way. "
+                           "Download the model again to finish it.")
+
+
 class WeightStore:
     """Index of every tensor in a model folder. Loads tensors on request."""
 
@@ -47,7 +98,16 @@ class WeightStore:
         self._where: dict[str, tuple[str, dict, int]] = {}
         for name in files:
             path = os.path.join(model_dir, name)
-            header, start = _read_header(path)
+            if not os.path.exists(path):
+                raise IncompleteModel(f"{name} is missing from {os.path.basename(os.path.normpath(model_dir))}. "
+                                      "Download the model again to finish it.")
+            try:
+                header, start = _read_header(path)
+            except (ValueError, struct.error) as e:
+                raise _incomplete(model_dir, name, os.path.getsize(path), 0) from e
+            need = start + max((info["data_offsets"][1] for info in header.values()), default=0)
+            if os.path.getsize(path) < need:
+                raise _incomplete(model_dir, name, os.path.getsize(path), need)
             for tensor_name, info in header.items():
                 self._where[tensor_name] = (path, info, start)
 
@@ -69,6 +129,9 @@ class WeightStore:
         with open(path, "rb") as f:
             f.seek(start + a)
             raw = f.read(b - a)
+        if len(raw) != b - a:
+            raise _incomplete(self.model_dir, os.path.basename(path), os.path.getsize(path),
+                              start + b)
         return decode(raw, info["dtype"], info["shape"], name)
 
     def index(self) -> dict:

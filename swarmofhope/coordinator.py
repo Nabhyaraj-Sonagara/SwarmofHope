@@ -38,7 +38,7 @@ from . import __version__, balance, discovery, protocol, rooms, sysinfo
 from .model import Config, Stage
 from .plan import layer_bytes_from_store
 from .speculative import AdaptiveK, LookupDrafter, ModelDrafter, same_tokens, verify
-from .weights import WeightStore
+from .weights import WeightStore, incomplete_files
 from .worker import DEFAULT_PORT, IDLE_S, StageHost, WorkerServer
 
 HEARTBEAT_S = 1.0
@@ -495,7 +495,8 @@ class Coordinator:
                     with open(os.path.join(folder, "config.json")) as f:
                         c = json.load(f)
                     out.append({"id": name, "name": display_name(name), "family": c.get("model_type"),
-                                "layers": c.get("num_hidden_layers"), "supported": c.get("model_type") in SUPPORTED})
+                                "layers": c.get("num_hidden_layers"), "supported": c.get("model_type") in SUPPORTED,
+                                "incomplete": bool(incomplete_files(folder))})
                 except Exception:
                     continue
         return out
