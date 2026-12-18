@@ -25,6 +25,7 @@ import time
 import types
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
+os.environ["SWARMOFHOPE_ENGINE"] = "numpy"  # these tests check the numpy engine (tests/test_mlx.py checks MLX)
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)

@@ -47,6 +47,7 @@ import numpy as np
 
 from . import discovery, protocol, rooms, sysinfo
 from .discovery import DISCOVERY_PORT
+from . import mlx_engine
 from .model import Config, Stage
 from .weights import RemoteWeightStore, WeightStore
 
@@ -122,7 +123,7 @@ class StageHost:
             "owner_name": self.owner_name if self.state in ("loading", "ready") else "",
             "idle_s": round(time.time() - self.last_use, 1) if self.last_use else None,
             "stage": self.stage.info() if self.stage and self.state == "ready" else None,
-            "power": self.power(), "features": FEATURES,
+            "power": self.power(), "features": FEATURES, "engine": mlx_engine.status()["engine"],
             "next": {"state": self.next_state, "epoch": self.next_epoch, "error": self.next_error,
                      "start": self.next_stage.start if self.next_stage else None,
                      "end": self.next_stage.end if self.next_stage else None},
@@ -176,8 +177,8 @@ class StageHost:
                     self.progress = done / max(total, 1)
                     self.fetched_mb = getattr(store, "fetched_bytes", 0) / 2**20
 
-            stage = Stage(None, int(h["start"]), int(h["end"]), store=store, cfg=cfg, progress=tick,
-                          weights=_weights(h))
+            stage = mlx_engine.make_stage(None, int(h["start"]), int(h["end"]), store=store, cfg=cfg, progress=tick,
+                                          weights=_weights(h))
             with self.lock:
                 if token != self._load_token:
                     return  # a newer assignment replaced this one
@@ -213,7 +214,7 @@ class StageHost:
                 need_store = base is None or start < base.start or end > base.end or (
                     end == cfg.num_layers and not base.is_last) or (start == 0 and not base.is_first)
                 store = self._store(h) if need_store else None
-                stage = Stage(None, start, end, store=store, cfg=cfg, reuse=base, weights=_weights(h))
+                stage = mlx_engine.make_stage(None, start, end, store=store, cfg=cfg, reuse=base, weights=_weights(h))
                 with self.lock:
                     if token == self._next_token:
                         self.next_stage, self.next_state = stage, "ready"

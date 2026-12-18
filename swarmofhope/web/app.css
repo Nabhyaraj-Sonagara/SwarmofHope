@@ -2,6 +2,7 @@
    Phone (under 720px): the side nav slides in from the menu button and dialogs fill the screen. */
 
 [hidden] { display: none !important; }
+:root { --side-w: 288px; }
 html, body { height: 100%; }
 body { overflow: hidden; }
 
@@ -9,7 +10,7 @@ body { overflow: hidden; }
 
 /* ---------------------------------------------------------------- header */
 .cds--header { padding-top: env(safe-area-inset-top); height: calc(48px + env(safe-area-inset-top)); }
-.cds--header__name { width: 256px; flex: none; border-right: 1px solid var(--cds-border-subtle-00); }
+.cds--header__name { width: var(--side-w); flex: none; border-right: 1px solid var(--cds-border-subtle-00); }
 .cds--header__name img { display: block; }
 .bar__titles { display: flex; flex-direction: column; justify-content: center; min-width: 0; padding: 0 var(--cds-spacing-05); }
 .bar__title {
@@ -24,7 +25,21 @@ body { overflow: hidden; }
   background: var(--cds-interactive); vertical-align: 1px; animation: cds--dot 1.2s var(--cds-ease) infinite; }
 
 /* ---------------------------------------------------------------- side nav */
-.side { padding-bottom: env(safe-area-inset-bottom); top: calc(48px + env(safe-area-inset-top)); }
+.side { width: var(--side-w); padding-bottom: env(safe-area-inset-bottom); top: calc(48px + env(safe-area-inset-top)); }
+.side .cds--side-nav__heading { padding: var(--cds-spacing-07) var(--cds-spacing-06) var(--cds-spacing-04); }
+.side .cds--side-nav__link { min-height: 56px; padding: var(--cds-spacing-04) var(--cds-spacing-06); }
+/* every device in use would be marked: leave the rows plain, the dot already says online */
+.devices .cds--side-nav__link[aria-current="true"] { background: transparent; }
+.devices .cds--side-nav__link[aria-current="true"]::before { content: none; }
+.devices .cds--side-nav__link[aria-current="true"]:hover { background: var(--cds-layer-hover-01); }
+.side .cds--btn--full { padding-left: var(--cds-spacing-06); padding-right: var(--cds-spacing-06); }
+.side__foot { margin-top: auto; padding: var(--cds-spacing-05) 0; border-top: 1px solid var(--cds-border-subtle-00); }
+/* a wide screen can hide the side panel with the menu button */
+@media (min-width: 720px) {
+  .app.side-collapsed .side { display: none; }
+  .app.side-collapsed .main { left: 0; }
+  .bar__title, .bar__subtitle--idle { display: none; }
+}
 .devices { }
 .devices .cds--side-nav__link { align-items: flex-start; }
 .devices .cds--status__shape { margin-top: 6px; }
@@ -35,18 +50,13 @@ body { overflow: hidden; }
 .row__off .row__title { color: var(--cds-text-secondary); }
 .row__track { display: block; height: 2px; margin-top: var(--cds-spacing-03); background: var(--cds-layer-accent-01); }
 .row__fill { display: block; height: 100%; background: var(--cds-interactive); }
-.empty-side { padding: var(--cds-spacing-03) var(--cds-spacing-05) var(--cds-spacing-05); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
-.side__add { padding-bottom: var(--cds-spacing-03); }
+.empty-side { padding: var(--cds-spacing-03) var(--cds-spacing-06) var(--cds-spacing-05); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
+.side__add { padding: var(--cds-spacing-03) 0 var(--cds-spacing-06); }
 .room { border-top: 1px solid var(--cds-border-subtle-00); }
-.identity { display: flex; flex-direction: column; margin-top: auto; padding: var(--cds-spacing-05); }
-.identity .cds--label { margin-bottom: var(--cds-spacing-02); }
-.identity__help { margin-bottom: var(--cds-spacing-03); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
-.identity__link { font-family: var(--font-mono); font-size: var(--type-caption-size); line-height: 16px; color: var(--cds-text-primary); overflow-wrap: anywhere; user-select: all; }
-.identity .cds--btn { margin-top: var(--cds-spacing-03); align-self: flex-start; }
 
 /* room panel */
-.room { display: flex; flex-direction: column; gap: var(--cds-spacing-04); padding: 0 var(--cds-spacing-05) var(--cds-spacing-05); }
-.room .cds--side-nav__heading { padding: var(--cds-spacing-05) 0 0; min-height: 0; }
+.room { display: flex; flex-direction: column; gap: var(--cds-spacing-05); padding: 0 var(--cds-spacing-06) var(--cds-spacing-07); }
+.room .cds--side-nav__heading { padding: var(--cds-spacing-07) 0 0; min-height: 0; }
 .room__text { margin: 0; font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-secondary); }
 .room__code {
   display: block; margin: 0; font-family: var(--font-mono); font-size: 28px; line-height: 36px; font-weight: 400;
@@ -57,11 +67,11 @@ body { overflow: hidden; }
 
 /* ---------------------------------------------------------------- main and thread */
 .main {
-  position: fixed; top: calc(48px + env(safe-area-inset-top)); right: 0; bottom: 0; left: 256px;
+  position: fixed; top: calc(48px + env(safe-area-inset-top)); right: 0; bottom: 0; left: var(--side-w);
   display: flex; flex-direction: column; min-width: 0; background: var(--cds-background);
 }
 .thread { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.thread__inner { display: flex; flex-direction: column; gap: var(--cds-spacing-06); max-width: 48rem; margin: 0 auto; padding: var(--cds-spacing-07) var(--cds-spacing-06) var(--cds-spacing-06); }
+.thread__inner { display: flex; flex-direction: column; gap: var(--cds-spacing-08); max-width: 46rem; margin: 0 auto; padding: var(--cds-spacing-09) var(--cds-spacing-07) var(--cds-spacing-07); }
 
 .msg { display: flex; flex-direction: column; min-width: 0; }
 .msg--user { align-items: flex-end; }
@@ -74,7 +84,8 @@ body { overflow: hidden; }
 .msg__avatar .cds--icon { width: 16px; height: 16px; }
 .msg__avatar--mark { background: none; }
 .msg__avatar--mark img { display: block; width: 24px; height: 24px; }
-.msg__body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cds-text-primary); }
+.msg__body { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cds-text-primary); font-size: 15px; line-height: 26px; }
+.msg__bubble { font-size: 15px; line-height: 24px; }
 .msg__meta { display: flex; align-items: center; gap: var(--cds-spacing-02); margin-top: var(--cds-spacing-03); font-size: var(--type-label-size); line-height: var(--type-label-line); color: var(--cds-text-helper); }
 .msg__meta--failed { color: var(--cds-text-error); }
 .msg__meta .cds--icon { width: 16px; height: 16px; }
@@ -93,7 +104,7 @@ body { overflow: hidden; }
 .load-list { display: flex; flex-direction: column; gap: var(--cds-spacing-05); width: 100%; max-width: 34rem; }
 
 /* ---------------------------------------------------------------- composer: one focus ring, no stray shapes */
-.footer { flex: none; width: 100%; max-width: 48rem; margin: 0 auto; padding: 0 var(--cds-spacing-06) calc(var(--cds-spacing-03) + env(safe-area-inset-bottom)); }
+.footer { flex: none; width: 100%; max-width: 46rem; margin: 0 auto; padding: var(--cds-spacing-03) var(--cds-spacing-07) calc(var(--cds-spacing-05) + env(safe-area-inset-bottom)); }
 .composer {
   display: flex; align-items: flex-end; margin: 0; background: var(--cds-field-01);
   border-bottom: 1px solid var(--cds-border-strong-01); outline: 2px solid transparent; outline-offset: -2px;
@@ -170,6 +181,13 @@ body.locked { display: grid; place-items: center; min-height: 100vh; padding: va
   font-size: var(--type-body-size); line-height: 18px; color: var(--cds-text-primary); white-space: nowrap; }
 .header__label { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 
+/* ---------------------------------------------------------------- ready to chat */
+.ready { gap: var(--cds-spacing-07); padding-top: 14vh; }
+.ready .empty__title { font-size: 48px; line-height: 52px; }
+.ready .examples { gap: var(--cds-spacing-02); }
+.ready .examples .cds--btn { padding-left: 0; color: var(--cds-text-secondary); }
+.ready .examples .cds--btn:hover { color: var(--cds-text-primary); }
+
 /* ---------------------------------------------------------------- start list */
 .start { width: 100%; max-width: 34rem; }
 .start .cds--progress-bar { width: 100%; max-width: 28rem; }
@@ -198,6 +216,8 @@ body.locked { display: grid; place-items: center; min-height: 100vh; padding: va
     transition: transform var(--cds-moderate-02) var(--cds-ease), visibility 0s linear var(--cds-moderate-02); }
   .app.side-open .side { transform: none; visibility: visible; transition: transform var(--cds-moderate-02) var(--cds-ease-entrance); }
   .main { left: 0; }
+  .ready { padding-top: 6vh; }
+  .ready .empty__title { font-size: 36px; line-height: 40px; }
   .thread__inner { padding: var(--cds-spacing-06) var(--cds-spacing-05) var(--cds-spacing-05); }
   .footer { padding: 0 0 env(safe-area-inset-bottom); }
   .footer__note { display: none; }

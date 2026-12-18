@@ -8,7 +8,7 @@ Each device holds some of the model's layers. The device that runs the app sends
 
 The mark is a star (the light) with six devices around it, joined in a ring. The app, the command and the data folders keep the short name `swarmofhope`.
 
-This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama and Qwen2 models today, with float32 or int8 weights. The MoE, 4-bit and batch goals of the brief come later.
+This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama and Qwen2 models today, with float32 or int8 weights on a CPU, and with bfloat16 or 4-bit weights on the GPU of an Apple silicon Mac. The MoE, 4-bit and batch goals of the brief come later.
 
 ## Install
 
@@ -53,12 +53,13 @@ swarmofhope selftest
    - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
-   - The window keeps its own chat history. A browser tab keeps a separate one.
+   - The app opens to a new chat each time. Chats are not saved.
+   - On a wide screen, the menu button (top left) hides or shows the side panel.
 2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
 3. Ask a question. With no room, the model runs on this device only.
 4. To use the memory of more devices, start a **room** (below). The **Devices** dialog shows how the model is split: which device holds which layers and how long each step takes.
 
-To use the app on a phone or tablet, open the link under **Use on a phone** (in the side panel) on it. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
+To use the app on a phone or tablet, click **Use on a phone** (at the bottom of the side panel) and open its link on the phone or tablet. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
 
 ### Rooms
 
@@ -74,7 +75,7 @@ A room lets other devices on the same network lend their memory to one device, t
 Chat in a room:
 - Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
 - The host answers one question at a time. Questions from the host, its phones and the members wait in one queue, in the order they arrive at the host. A waiting question shows how many questions are before it. At most 20 questions can wait.
-- Each chat shows only on the device that asked: it stays in that browser. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
+- Each chat shows only on the device that asked, and only until that app or page closes. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
 - A member sends the room code only to a host that first proves that it knows the code (`GET /api/room/hello`: a challenge with an HMAC of a slow PBKDF2 key).
 - The host and the members need version 0.3.0 or later.
 
@@ -124,14 +125,23 @@ Each token makes one trip through every device, so Wi-Fi time is often the slow 
 
 `POST /api/settings` with `{"speculative": "auto" | "lookup" | "model" | "off", "draft": "<folder>", "draft_k": 4}` sets this from a script.
 
+### The engine: CPU and Mac GPU
+
+Each device runs its layers with one of two engines. Devices with different engines can share one model.
+
+- **numpy, on the CPU** (Linux, Windows, Android, Intel Macs): Swarm of Hope's own code, in plain numpy. It runs anywhere, but slowly: it reads every weight as 32 bits for each token.
+- **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the installer include MLX.
+- The **Devices** dialog shows the engine of each device under **Runs the model on**.
+- `SWARMOFHOPE_ENGINE=numpy` turns MLX off on a Mac. `SWARMOFHOPE_ENGINE=mlx` uses MLX on any device that has the `mlx` package (on Linux, `pip install "mlx[cpu]"`; that is only for tests, it is slower than numpy).
+
 ### Bigger models: compact weights
 
 The devices can keep the model **compact**: each weight matrix as int8 (one byte a number, with one scale for each row) instead of float32. A compact model needs about a quarter of the memory, so a room can run a bigger model, or the same model on fewer devices. Qwen2.5-0.5B-Instruct needs about 2.4 GB at full size and about 0.5 GB compact.
 
 - **Automatic** (the default, in the Devices dialog): full size when the model fits on the devices, compact when only compact fits.
 - **Full size**: always float32. The fastest answers, and the exact model.
-- **Compact**: always int8.
-- Compact costs speed: each device turns its int8 rows back into float32 for every token, so the devices compute each token about 3 to 4 times more slowly (on one computer with Qwen2.5-0.5B: 13 tokens a second full size, 3.3 compact). Answers are close to the full-size ones, but can differ in the words.
+- **Compact**: always int8 (4 bits on a Mac GPU).
+- On a CPU, compact costs speed: each device turns its int8 rows back into float32 for every token, so the devices compute each token about 3 to 4 times more slowly (on one computer with Qwen2.5-0.5B: 13 tokens a second full size, 3.3 compact). Answers are close to the full-size ones, but can differ in the words.
 - The weight files stay the same: each device makes its compact copy when it loads its layers.
 - Every device in the room must have this version. If one device has an older version, the app keeps the model at full size.
 
@@ -183,6 +193,7 @@ python -m tests.test_app        # 4 devices, weights over HTTP, a device killed 
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
 python -m tests.test_speculative_balance  # guesses give the same answers, a live move during an answer
 python -m tests.test_int8       # compact (int8) weights: close to float32, a quarter of the memory, picked when only they fit
+python -m tests.test_mlx        # the MLX engine: same tokens as numpy, 4-bit, a swarm of MLX and numpy devices
 python tools/bench_speculative.py         # tokens per second with and without guesses (random weights, simulated Wi-Fi)
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
 swarmofhope doctor              # can this device find others on this network?
@@ -193,7 +204,7 @@ GitHub Actions runs the tests on Linux, macOS and Windows, takes the screenshots
 
 ## Limits
 
-- At full size, weights are held as float32 in memory, so a model needs about 4 bytes per parameter in total over all devices (Qwen2.5-0.5B: about 2.4 GB). Compact (int8) weights need about 1 byte per parameter, but each token takes longer to compute.
+- At full size, weights are held as float32 in memory, so a model needs about 4 bytes per parameter in total over all devices (Qwen2.5-0.5B: about 2.4 GB). Compact (int8) weights need about 1 byte per parameter, but on a CPU each token takes longer to compute. A Mac GPU needs about 2 bytes per parameter at full size and about half a byte compact, but the app plans the split as if it held float32 or int8, so a Mac keeps spare memory.
 - Speed depends on Wi-Fi. Each trip goes through every device; guesses make more than one token per trip only when they are right.
 - The speed numbers in the design doc use random weights. A random model cannot show how many guesses a real model keeps, so they show the speed for a set share of right guesses.
 - The Mac app is not notarized, and there is no Intel .dmg.

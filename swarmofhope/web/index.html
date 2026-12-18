@@ -20,7 +20,7 @@
 <body class="cds--root">
 <div class="app" id="app">
   <header class="cds--header" aria-label="Swarm of Hope">
-    <button type="button" class="cds--header__action cds--header__menu-btn" id="open-side" aria-label="Show devices" title="Show devices" aria-controls="side" aria-expanded="false"></button>
+    <button type="button" class="cds--header__action cds--header__menu-btn" id="open-side" aria-label="Show or hide devices" title="Show or hide devices" aria-controls="side" aria-expanded="false"></button>
     <a class="cds--header__name" href="/" aria-label="Swarm of Hope home"><img src="/static/icons/mark.svg" width="20" height="20" alt=""><span>Swarm of Hope</span></a>
     <div class="bar__titles">
       <div class="bar__title" id="title">Swarm of Hope</div>
@@ -42,10 +42,8 @@
       <button type="button" class="cds--btn cds--btn--ghost cds--btn--neutral cds--btn--full" id="add-device">Add a device</button>
     </div>
     <section class="room" id="room" aria-label="Room"></section>
-    <div class="identity" id="identity">
-      <span class="cds--label">Use on a phone</span>
-      <span class="identity__help">Open this link on a phone or tablet on the same Wi-Fi.</span>
-      <span class="identity__link" id="join-link">…</span>
+    <div class="side__foot">
+      <button type="button" class="cds--btn cds--btn--ghost cds--btn--neutral cds--btn--full" id="open-phone">Use on a phone</button>
     </div>
   </aside>
 

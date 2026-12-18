@@ -19,7 +19,7 @@ import numpy as np
 
 def main(argv: list[str] | None = None) -> int:
     from .coordinator import Coordinator
-    from .model import Stage
+    from .mlx_engine import make_stage
     from .server import serve
     from .testmodel import make_tiny_model
     from .worker import StageHost, WorkerServer
@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         prompt = m.tokenizer.encode(
             "<|im_start|>system\nYou are a helpful assistant.<|im_end|>\n<|im_start|>user\nhope<|im_end|>\n"
             "<|im_start|>assistant\n", add_special_tokens=False).ids
-        ref = Stage(folder, 0, m.cfg.num_layers)
+        ref = make_stage(folder, 0, m.cfg.num_layers)  # the engine the swarm uses on this device
         ids, pos, feed, out = list(prompt), 0, np.array(prompt), []
         for _ in range(done["usage"]["completion_tokens"]):
             tok = int(np.argmax(ref.forward("r", pos, feed)[-1]))
