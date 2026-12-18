@@ -586,7 +586,7 @@
   function renderSheet(force) {
     var body = $("sheet-body");
     if (!force && sheet.fixed) return; // dialogs that hold typed text draw once
-    if (!force && body.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // do not redraw under typing
+    if (!force && body.contains(document.activeElement) && /^(INPUT|SELECT)$/.test(document.activeElement.tagName)) return; // do not redraw under typing
     var fn = { device: deviceSheet, devices: devicesSheet, add: devicesSheet, models: modelsSheet, map: devicesSheet, join: joinSheet, room: roomSheet, phone: phoneSheet }[sheet.kind];
     var r = fn();
     if (!r) { closeSheet(); return; }
@@ -719,6 +719,8 @@
     return group(rows);
   }
 
+  var pick = { owner: "Qwen", name: "" }; // the Models dialog's owner and typed name, kept over redraws
+
   function modelsSheet() {
     var kids = [], member = isMember();
     var cur = member ? null : status.model && status.model.id;
@@ -748,18 +750,45 @@
           button("Download", { kind: "ghost", size: "sm", icon: "download", onclick: function () { api("/api/models/download", { repo: s.repo }).then(poll1).catch(alertErr); } })
       ]));
     });
-    var input = el("input", { class: "cds--text-input mono", id: "hf-repo", placeholder: "Qwen/Qwen2.5-0.5B-Instruct", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    // Pick the owner from a list, then type only the model's name. "Other" takes owner/name.
+    var owners = status.owners || [];
+    var owner = function () { return owners.filter(function (o) { return o.owner === pick.owner; })[0]; };
+    var select = el("select", { class: "cds--text-input cds--select", id: "hf-owner", "aria-label": "Owner",
+      onchange: function () { pick.owner = select.value; update(); } },
+      owners.map(function (o) { return el("option", { value: o.owner, text: o.label, selected: o.owner === pick.owner }); })
+        .concat([el("option", { value: "", text: "Other (type owner/name)", selected: !pick.owner })]));
+    var input = el("input", { class: "cds--text-input mono", id: "hf-repo", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+      oninput: function () { pick.name = input.value; } });
+    input.value = pick.name;
+    var hint = el("p", { class: "cds--helper" });
+    var label = el("label", { class: "cds--label", for: "hf-repo" });
+    var update = function () {
+      var o = owner();
+      label.textContent = o ? "Model name" : "Model (owner/name)";
+      input.placeholder = o ? o.example : "Qwen/Qwen2.5-0.5B-Instruct";
+      hint.textContent = o ? (o.note ? o.note + " " : "") + "Downloads " + o.owner + "/" + (input.value.trim() || o.example) + "." : "";
+      hint.hidden = !hint.textContent;
+    };
+    input.addEventListener("input", update);
+    var repo = function () {
+      var name = input.value.trim(), o = owner();
+      return o && name.indexOf("/") < 0 ? o.owner + "/" + name : name; // owner/name typed in full also works
+    };
+    var download = function () { api("/api/models/download", { repo: repo() }).then(function () { pick.name = ""; poll1(); }).catch(alertErr); };
+    input.addEventListener("keydown", function (e) { if (e.key === "Enter") download(); });
+    update();
     var rows = [el("h3", { text: "Download from Hugging Face" }),
       el("p", { text: "The devices hold the model in memory as 32-bit numbers. This needs about 4 GB for each billion parameters, shared across the devices." }), dl,
-      el("div", {}, [el("label", { class: "cds--label", for: "hf-repo", text: "Model (owner/name)" }),
-        el("div", { class: "cds--field-row" }, [input, button("Download", { kind: "primary", size: "md", icon: "download", onclick: function () { api("/api/models/download", { repo: input.value.trim() }).then(poll1).catch(alertErr); } })])])];
+      el("div", { class: "owner-pick" }, [el("label", { class: "cds--label", for: "hf-owner", text: "Owner" }), el("div", { class: "cds--select-wrap" }, [select])]),
+      el("div", {}, [label,
+        el("div", { class: "cds--field-row" }, [input, button("Download", { kind: "primary", size: "md", icon: "download", onclick: download })]), hint])];
     Object.keys(status.downloads).forEach(function (repo) {
       var st = status.downloads[repo];
       if (st.state === "downloading") rows.push(progressBar(repo, Math.round(st.done / 1048576) + " of " + (st.total ? Math.round(st.total / 1048576) + " MB" : "…"), st.total ? st.done / st.total : undefined));
       if (st.state === "error") rows.push(notification(repo + ": " + st.error, "error"));
     });
     kids.push(group(rows));
-    kids.push(el("p", { text: "Llama and Qwen2 models in .safetensors format work. Set HF_TOKEN on this device for gated models." }));
+    kids.push(el("p", { text: "Llama, Mistral, Qwen2, Qwen3, Gemma (1, 2 and 3) and Phi-3 models in .safetensors format work. Set HF_TOKEN on this device for gated models." }));
     return { label: "Models", title: "Models", kids: kids };
   }
 

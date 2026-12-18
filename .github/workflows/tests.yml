@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[desktop]"
+      - run: python -m pip install ".[desktop,mlx]"
       - name: The desktop extra installs pywebview
         run: python -c "import webview; print('pywebview', webview.__version__ if hasattr(webview, '__version__') else 'ok')"
       - name: Self test (2 devices, same answer as 1 device)
@@ -43,6 +43,21 @@ jobs:
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)
         if: runner.os != 'Windows'
         run: python -m tests.test_app
+
+  families:
+    # Every model family against Hugging Face Transformers, on numpy and on the CPU build of MLX
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install ".[app]" transformers "mlx[cpu]"
+      - name: Qwen2 and Llama, over a swarm of nodes
+        run: python -m tests.test_reference
+      - name: Llama 3, Mistral, Qwen3, Gemma 1/2/3 and Phi-3 (numpy and MLX)
+        run: python -m tests.test_families
 
   screens:
     runs-on: ubuntu-latest

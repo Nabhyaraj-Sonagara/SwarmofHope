@@ -8,7 +8,7 @@ Each device holds some of the model's layers. The device that runs the app sends
 
 The mark is a star (the light) with six devices around it, joined in a ring. The app, the command and the data folders keep the short name `swarmofhope`.
 
-This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama and Qwen2 models today, with float32 or int8 weights on a CPU, and with bfloat16 or 4-bit weights on the GPU of an Apple silicon Mac. The MoE, 4-bit and batch goals of the brief come later.
+This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama, Mistral, Qwen2, Qwen3, Gemma (1, 2 and 3) and Phi-3 models today, with float32 or int8 weights on a CPU, and with bfloat16 or 4-bit weights on the GPU of an Apple silicon Mac. The MoE, 4-bit and batch goals of the brief come later.
 
 ## Install
 
@@ -43,7 +43,7 @@ The installer adds Swarm of Hope to the Start menu.
 ### From source
 
 ```bash
-pip install ".[desktop]"    # or ".[app]" with no native window (the app then opens in a browser)
+pip install ".[desktop,mlx]"    # mlx: the GPU on an Apple silicon Mac. Or ".[app]" with no native window (the app then opens in a browser)
 swarmofhope selftest
 ```
 
@@ -55,7 +55,7 @@ swarmofhope selftest
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
    - The app opens to a new chat each time. Chats are not saved.
    - On a wide screen, the menu button (top left) hides or shows the side panel.
-2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
+2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: dense models of the Llama (also Llama 3.x and SmolLM2), Mistral, Qwen2, Qwen3, Gemma, Gemma 2, Gemma 3 (text) and Phi-3 (also Phi-3.5 and Phi-4-mini) families, in safetensors. For example SmolLM2-360M-Instruct, Qwen2.5 0.5B to 3B Instruct, Qwen3-0.6B, Llama-3.2-1B-Instruct, gemma-3-1b-it and Phi-3.5-mini-instruct. The chat format comes from the model (Gemma and Phi-3 are built in; others use the chat template in the model's files). Notes: Phi-3.5 and Phi-4-mini use their short-context rotary positions, so a chat is right up to 4096 tokens; mixture-of-experts models (Mixtral, Qwen3-MoE) and the image models of Gemma 3 (4B and up as "gemma3") are not supported yet.
 3. Ask a question. With no room, the model runs on this device only.
 4. To use the memory of more devices, start a **room** (below). The **Devices** dialog shows how the model is split: which device holds which layers and how long each step takes.
 
@@ -130,7 +130,7 @@ Each token makes one trip through every device, so Wi-Fi time is often the slow 
 Each device runs its layers with one of two engines. Devices with different engines can share one model.
 
 - **numpy, on the CPU** (Linux, Windows, Android, Intel Macs): Swarm of Hope's own code, in plain numpy. It runs anywhere, but slowly: it reads every weight as 32 bits for each token.
-- **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the installer include MLX.
+- **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the one-command installer include MLX (the installer needs an arm64 Python; it says at the end whether the Mac runs the model on the GPU). With pip, add the `mlx` extra: `pip install ".[desktop,mlx]"`. MLX needs macOS 13 or later; on macOS 12 the Mac runs numpy.
 - The **Devices** dialog shows the engine of each device under **Runs the model on**.
 - `SWARMOFHOPE_ENGINE=numpy` turns MLX off on a Mac. `SWARMOFHOPE_ENGINE=mlx` uses MLX on any device that has the `mlx` package (on Linux, `pip install "mlx[cpu]"`; that is only for tests, it is slower than numpy).
 
@@ -193,6 +193,7 @@ python -m tests.test_app        # 4 devices, weights over HTTP, a device killed 
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
 python -m tests.test_speculative_balance  # guesses give the same answers, a live move during an answer
 python -m tests.test_int8       # compact (int8) weights: close to float32, a quarter of the memory, picked when only they fit
+python -m tests.test_families   # Llama 3, Mistral, Qwen3, Gemma 1/2/3, Phi-3 vs Transformers (needs torch, transformers)
 python -m tests.test_mlx        # the MLX engine: same tokens as numpy, 4-bit, a swarm of MLX and numpy devices
 python tools/bench_speculative.py         # tokens per second with and without guesses (random weights, simulated Wi-Fi)
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)

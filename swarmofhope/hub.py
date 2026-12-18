@@ -14,8 +14,10 @@ import time
 import urllib.parse
 import urllib.request
 
+from .model import FAMILIES
+
 HF = os.environ.get("HF_ENDPOINT", "https://huggingface.co").rstrip("/")
-WANTED = re.compile(r"^(config\.json|generation_config\.json|tokenizer\.json|tokenizer_config\.json|"
+WANTED = re.compile(r"^(config\.json|generation_config\.json|tokenizer\.json|tokenizer_config\.json|chat_template\.jinja|"
                     r"special_tokens_map\.json|model\.safetensors\.index\.json|[^/]*\.safetensors)$")
 
 SUGGESTED = [
@@ -23,6 +25,27 @@ SUGGESTED = [
     {"repo": "Qwen/Qwen2.5-0.5B-Instruct", "note": "Small and good. About 2.5 GB of memory in total."},
     {"repo": "Qwen/Qwen2.5-1.5B-Instruct", "note": "Better answers. About 6.5 GB of memory in total."},
     {"repo": "Qwen/Qwen2.5-3B-Instruct", "note": "Needs a swarm. About 13 GB of memory in total."},
+    {"repo": "Qwen/Qwen3-0.6B", "note": "Qwen3, thinks before it answers. About 3 GB of memory in total."},
+    {"repo": "unsloth/Llama-3.2-1B-Instruct", "note": "Meta's Llama 3.2. About 5 GB of memory in total."},
+    {"repo": "unsloth/gemma-3-1b-it", "note": "Google's Gemma 3. About 4 GB of memory in total."},
+    {"repo": "microsoft/Phi-3.5-mini-instruct", "note": "Microsoft's Phi-3.5. Needs a swarm. About 15 GB of memory in total."},
+]
+
+
+# The owner picker of the Models dialog: (label, Hugging Face owner, an example model of theirs, note).
+# The note says when the owner's models need HF_TOKEN (gated) and where a free copy is.
+OWNERS = [
+    {"label": "Qwen (Alibaba)", "owner": "Qwen", "example": "Qwen2.5-1.5B-Instruct", "note": ""},
+    {"label": "Llama (Meta)", "owner": "meta-llama", "example": "Llama-3.2-1B-Instruct",
+     "note": "Meta's own copies need HF_TOKEN. Owner unsloth has the same models without it."},
+    {"label": "Gemma (Google)", "owner": "google", "example": "gemma-3-1b-it",
+     "note": "Google's own copies need HF_TOKEN. Owner unsloth has the same models without it."},
+    {"label": "Mistral", "owner": "mistralai", "example": "Mistral-7B-Instruct-v0.3",
+     "note": "Mistral's own copies need HF_TOKEN. Owner unsloth has the same models without it."},
+    {"label": "Phi (Microsoft)", "owner": "microsoft", "example": "Phi-3.5-mini-instruct", "note": ""},
+    {"label": "SmolLM (Hugging Face)", "owner": "HuggingFaceTB", "example": "SmolLM2-1.7B-Instruct", "note": ""},
+    {"label": "unsloth (free copies of Llama, Gemma, Mistral)", "owner": "unsloth", "example": "Llama-3.2-1B-Instruct",
+     "note": ""},
 ]
 
 
@@ -60,8 +83,9 @@ def download(repo: str, models_dir: str, progress=None) -> str:
         raise ValueError(f"{repo} has no config.json")
     with urllib.request.urlopen(_request(f"{HF}/{repo}/resolve/main/config.json"), timeout=30) as r:
         cfg = json.load(r)
-    if cfg.get("model_type") not in ("llama", "qwen2"):
-        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. Swarm of Hope runs Llama and Qwen2 models.")
+    if cfg.get("model_type") not in FAMILIES:
+        names = ", ".join(sorted(set(FAMILIES.values())))
+        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. Swarm of Hope runs these families: {names}.")
     if not any(n.endswith(".safetensors") for n in names):
         raise ValueError(f"{repo} has no .safetensors weights")
     mid = model_id(repo)

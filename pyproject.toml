@@ -11,15 +11,18 @@ requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 dependencies = [
     "numpy>=1.22",
-    # An Apple silicon Mac runs its layers on the GPU with MLX (swarmofhope/mlx_engine.py).
-    "mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [project.optional-dependencies]
+# An Apple silicon Mac runs its layers on the GPU with MLX (swarmofhope/mlx_engine.py). An extra, not a
+# dependency: MLX has no wheels for macOS 12, and there the install must still work, with numpy.
+# On any other device this extra installs nothing.
+mlx = ["mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # The coordinator (the device that runs the app) needs tokenizers. Workers do not.
-app = ["tokenizers>=0.15,<1"]
+# jinja2 reads the chat template of models whose chat format is not built in (Mistral, SmolLM, ...).
+app = ["tokenizers>=0.15,<1", "jinja2>=3"]
 # The native Mac/Windows/Linux window. Without it the app opens in the browser.
-desktop = ["tokenizers>=0.15,<1", "pywebview>=5"]
+desktop = ["tokenizers>=0.15,<1", "jinja2>=3", "pywebview>=5"]
 # The stage 1 reference test against Hugging Face Transformers.
 test = ["tokenizers>=0.15,<1", "torch", "transformers"]
 

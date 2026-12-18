@@ -192,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
             if st["here"]:
                 self.coord.last_local_poll = time.time()  # the desktop launcher stops when no page polls
             st["suggested"] = hub.SUGGESTED
+            st["owners"] = hub.OWNERS
             st["version"] = __version__
             return self._json(st)
         if path == "/v1/models":
@@ -396,7 +397,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(msgs, list) or not msgs:
             return self._error(400, "messages is required")
         msgs = [{"role": str(x.get("role", "user")), "content": _text(x.get("content", ""))} for x in msgs]
-        prompt = render_chat(m.chat_format, msgs)
+        prompt = render_chat(m.chat_format, msgs, m.template)
         ids = m.tokenizer.encode(prompt, add_special_tokens=False).ids
         if len(ids) > MAX_PROMPT:
             return self._error(400, "This chat is too long for the model. Start a new chat.")
