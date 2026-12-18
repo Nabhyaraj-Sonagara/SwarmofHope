@@ -187,7 +187,7 @@ def main(out: str) -> int:
                 box.press("Enter")
                 page.wait_for_timeout(2500)
                 for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device"), (6, "#join-room")):
-                    if sel in ("#add-device", "#join-room") and page.locator("#open-side").is_visible():
+                    if sel in ("#add-device", "#join-room") and w < 720:  # on a phone the side panel slides in
                         page.click("#open-side")
                         page.wait_for_timeout(400)
                         page.screenshot(path=os.path.join(out, f"{label}-{scheme}-{n}a-side.png"))
