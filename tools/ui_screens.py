@@ -163,7 +163,8 @@ def main(out: str) -> int:
                 page.screenshot(path=os.path.join(out, f"{where}-1-empty.png"))
                 layout(page, f"{where} empty", errors)
                 st = page.evaluate(START_JS)
-                result(f"{where} start list with a model", st == {"steps": 3, "current": 3}, str(st), errors)
+                ready = page.locator(".ready .example").count()
+                result(f"{where} ready screen with a model", st["steps"] == 0 and ready == 3, f"{st}, {ready} examples", errors)
                 clarity(page, f"{where} empty", w >= 720, True, errors)
                 box = page.locator("textarea").first
                 box.fill("What is hope?")
@@ -172,6 +173,19 @@ def main(out: str) -> int:
                 page.screenshot(path=os.path.join(out, f"{where}-2-answer.png"))
                 layout(page, f"{where} answer", errors)
                 clarity(page, f"{where} answer", w >= 720, False, errors)
+                page.reload()
+                page.wait_for_timeout(1500)
+                result(f"{where} a new launch opens a new chat", page.locator(".msg").count() == 0, "old chat shown", errors)
+                if w >= 720:
+                    page.click("#open-side")
+                    page.wait_for_timeout(300)
+                    gone = not page.locator("#side").is_visible()
+                    page.click("#open-side")
+                    page.wait_for_timeout(300)
+                    result(f"{where} menu button hides and shows the side panel", gone and page.locator("#side").is_visible(), "no change", errors)
+                box.fill("What is hope?")
+                box.press("Enter")
+                page.wait_for_timeout(2500)
                 for n, sel in ((3, "#open-map"), (4, "#open-models"), (5, "#add-device"), (6, "#join-room")):
                     if sel in ("#add-device", "#join-room") and page.locator("#open-side").is_visible():
                         page.click("#open-side")
@@ -203,7 +217,8 @@ def main(out: str) -> int:
                 label = page.locator("#open-models .header__label").text_content() or ""
                 result(f"{where} member shows the room's model", label.startswith("Model: tiny"), label, errors)
                 st = page.evaluate(START_JS)
-                result(f"{where} member start list", st == {"steps": 3, "current": 3}, str(st), errors)
+                ready = page.locator(".ready .example").count()
+                result(f"{where} member ready screen", st["steps"] == 0 and ready == 3, f"{st}, {ready} examples", errors)
                 page.screenshot(path=os.path.join(out, f"{where}-8-member.png"))
                 layout(page, f"{where} member", errors)
                 clarity(page, f"{where} member", w >= 720, True, errors)

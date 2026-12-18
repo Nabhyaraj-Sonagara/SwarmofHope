@@ -9,6 +9,7 @@
     "send": "<path d=\"M27.45,15.11l-22-11a1,1,0,0,0-1.08.12,1,1,0,0,0-.33,1L7,16,4,26.74A1,1,0,0,0,5,28a1,1,0,0,0,.45-.11l22-11a1,1,0,0,0,0-1.78Zm-20.9,10L8.76,17H18V15H8.76L6.55,6.89,24.76,16Z\"/>",
     "stop--filled": "<path d=\"M16,2A14,14,0,1,0,30,16,14,14,0,0,0,16,2Zm6,18a2,2,0,0,1-2,2H12a2,2,0,0,1-2-2V12a2,2,0,0,1,2-2h8a2,2,0,0,1,2,2Z\"/>",
     "close": "<path d=\"M17.4141 16 24 9.4141 22.5859 8 16 14.5859 9.4143 8 8 9.4141 14.5859 16 8 22.5859 9.4143 24 16 17.4141 22.5859 24 24 22.5859 17.4141 16z\"/>",
+    "mobile": "<path d=\"M22,4H10A2.002,2.002,0,0,0,8,6V28a2.0023,2.0023,0,0,0,2,2H22a2.0027,2.0027,0,0,0,2-2V6A2.0023,2.0023,0,0,0,22,4Zm0,2,0,2H10V6ZM10,28V10H22V28Z\"/>",
     "menu": "<path d=\"M4 6H28V8H4z\"/><path d=\"M4 24H28V26H4z\"/><path d=\"M4 12H28V14H4z\"/><path d=\"M4 18H28V20H4z\"/>",
     "flow": "<path d=\"M27,22.14V17a2,2,0,0,0-2-2H17V9.86a4,4,0,1,0-2,0V15H7a2,2,0,0,0-2,2v5.14a4,4,0,1,0,2,0V17H25v5.14a4,4,0,1,0,2,0ZM8,26a2,2,0,1,1-2-2A2,2,0,0,1,8,26ZM14,6a2,2,0,1,1,2,2A2,2,0,0,1,14,6ZM26,28a2,2,0,1,1,2-2A2,2,0,0,1,26,28Z\"/>",
     "add-comment": "<path d=\"M17.74,30,16,29l4-7h6a2,2,0,0,0,2-2V8a2,2,0,0,0-2-2H6A2,2,0,0,0,4,8V20a2,2,0,0,0,2,2h9v2H6a4,4,0,0,1-4-4V8A4,4,0,0,1,6,4H26a4,4,0,0,1,4,4V20a4,4,0,0,1-4,4H21.16Z\"/><path d=\"M17 9 15 9 15 13 11 13 11 15 15 15 15 19 17 19 17 15 21 15 21 13 17 13 17 9z\"/>",
@@ -106,12 +107,11 @@
   // ---------------------------------------------------------------- state
   var $ = function (id) { return document.getElementById(id); };
   var status = null;
-  var chat = loadChat(); // [{role, content, meta?, kind?}]
+  var chat = []; // [{role, content, meta?, kind?}]. Every launch opens a new chat.
   var busy = false, controller = null, live = null;
   var sheet = null; // {kind, id, opener}
 
-  function loadChat() { try { return JSON.parse(localStorage.getItem("soh-chat") || "[]"); } catch (e) { return []; } }
-  function saveChat() { try { localStorage.setItem("soh-chat", JSON.stringify(chat.slice(-200))); } catch (e) { } }
+  try { localStorage.removeItem("soh-chat"); } catch (e) { } // older versions kept the last chat here
 
   function api(path, body) {
     var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -206,7 +206,7 @@
     var kids = [head];
     if (!r) {
       kids.push(el("p", { class: "room__text", text: here ?
-        "A room lets other devices help run the model. Start a room here, then type its code on the other devices." :
+        "Let other devices help run the model." :
         "Open Swarm of Hope on the computer itself to start or join a room." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
         button("Start a room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
@@ -264,17 +264,11 @@
     var local = status.devices.filter(function (d) { return d.kind === "local"; });
     var remote = status.devices.filter(function (d) { return d.kind !== "local"; });
     var r = status.room;
-    var hint = !r ? "Only this device so far. Click Add a device to connect another one." :
+    var hint = !r ? "Only this device so far." :
       r.role === "host" ? "Waiting for devices to join room " + r.code + "." : "This device helps the room host.";
     var kids = [el("div", { class: "cds--side-nav__heading", text: "Your devices" })].concat(local.map(deviceRow)).concat(remote.map(deviceRow));
     if (!remote.length) kids.push(el("div", { class: "empty-side", text: hint }));
     box.replaceChildren.apply(box, kids);
-    var link = (status.join.links || [])[0];
-    $("join-link").textContent = link || "No network address";
-    if (link && !$("copy-join")) {
-      var b = button("Copy link", { kind: "ghost", size: "sm", icon: "copy", id: "copy-join", onclick: function () { copy((status.join.links || [])[0], this); } });
-      $("identity").appendChild(b);
-    }
   }
 
   function chainOrPlanned() {
@@ -298,6 +292,7 @@
     var sub = $("subtitle");
     var other = !busy && !member && q.answering && q["for"] === "other";
     sub.classList.toggle("bar__subtitle--busy", busy || other || (!member && status.plan_state === "loading"));
+    sub.classList.remove("bar__subtitle--idle");
     if (busy) sub.textContent = live && live.ahead ? "Waiting for your turn" : "Writing the answer";
     else if (other) sub.textContent = "Writing an answer for another device" + (q.waiting ? " · " + q.waiting + " waiting" : "");
     else if (!member && status.plan_state === "loading") sub.textContent = "Getting devices ready";
@@ -308,6 +303,7 @@
       var parts = [plural(onlineCount(), "device", "devices")];
       if (status.room) parts.push("room " + status.room.code);
       sub.textContent = parts.join(" · ");
+      sub.classList.add("bar__subtitle--idle"); // the header buttons already say this on a wide screen
     }
     setSendButton();
   }
@@ -372,7 +368,20 @@
     ]);
   }
 
+  // Ready to chat: a quiet screen with a few questions to try. The start list shows only until then.
+  function readyState(m) {
+    var box = el("div", { class: "empty ready" });
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m.name }));
+    box.appendChild(el("h1", { class: "empty__title", text: "What can I help with?" }));
+    box.appendChild(el("div", { class: "examples" }, EXAMPLES.map(function (q) {
+      return button(q, { kind: "ghost", size: "md", cls: "example", onclick: function () { send(q); } });
+    })));
+    return box;
+  }
+
   function emptyState() {
+    var cm = chatModel();
+    if (cm && (isMember() || (status.plan_state !== "loading" && status.plan_state !== "error"))) return readyState(cm);
     if (isMember()) return memberStart();
     var m = status.model, here = status.here !== false;
     var box = el("div", { class: "empty" });
@@ -485,7 +494,7 @@
         if (live && !live.content && !live.failed && !live.meta) live.failed = "No answer came back. Try again.";
         if (live && live.failed && !live.content) live.content = "";
         busy = false; live = null; controller = null;
-        saveChat(); setSendButton(); threadKey = ""; render();
+        setSendButton(); threadKey = ""; render();
       });
   }
 
@@ -578,7 +587,7 @@
     var body = $("sheet-body");
     if (!force && sheet.fixed) return; // dialogs that hold typed text draw once
     if (!force && body.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // do not redraw under typing
-    var fn = { device: deviceSheet, devices: devicesSheet, add: devicesSheet, models: modelsSheet, map: devicesSheet, join: joinSheet, room: roomSheet }[sheet.kind];
+    var fn = { device: deviceSheet, devices: devicesSheet, add: devicesSheet, models: modelsSheet, map: devicesSheet, join: joinSheet, room: roomSheet, phone: phoneSheet }[sheet.kind];
     var r = fn();
     if (!r) { closeSheet(); return; }
     sheet.fixed = !!r.fixed;
@@ -753,6 +762,13 @@
     return { label: "Models", title: "Models", kids: kids };
   }
 
+  function phoneSheet() {
+    var link = (status.join.links || [])[0];
+    var kids = [el("p", { text: "Open this link on a phone or tablet on the same Wi-Fi. On a phone, use Add to Home Screen to keep it as an app." })];
+    kids.push(link ? snippet(link) : notification("This device has no network address yet.", "warning"));
+    return { title: "Use on a phone", kids: [group(kids)] };
+  }
+
   function devicesSheet() {
     var m = status.model;
     var kids = [connectGroup()];
@@ -836,21 +852,40 @@
     $(x[0]).insertBefore(icon(x[1], 20), $(x[0]).firstChild);
   });
   $("add-device").appendChild(icon("add", 16));
+  $("open-phone").appendChild(icon("mobile", 16));
   $("sheet-layer").querySelector("[data-close]").appendChild(icon("close", 20));
   setSendButton();
 
+  // On a phone the menu button slides the side panel over the chat. On a wider screen it hides or shows the panel.
+  var wide = matchMedia("(min-width: 720px)");
   function setSide(open) {
     $("app").classList.toggle("side-open", open);
     $("scrim").hidden = !open;
     $("open-side").setAttribute("aria-expanded", open ? "true" : "false");
   }
-  $("open-side").addEventListener("click", function () { setSide(!$("app").classList.contains("side-open")); });
+  function setCollapsed(hide) {
+    $("app").classList.toggle("side-collapsed", hide);
+    try { localStorage.setItem("soh-side", hide ? "hidden" : "shown"); } catch (e) { }
+    if (wide.matches) $("open-side").setAttribute("aria-expanded", hide ? "false" : "true");
+  }
+  try { if (localStorage.getItem("soh-side") === "hidden") $("app").classList.add("side-collapsed"); } catch (e) { }
+  function syncSideButton() {
+    $("open-side").setAttribute("aria-expanded", wide.matches ? (!$("app").classList.contains("side-collapsed")).toString() : $("app").classList.contains("side-open").toString());
+    if (wide.matches) setSide(false);
+  }
+  if (wide.addEventListener) wide.addEventListener("change", syncSideButton); else if (wide.addListener) wide.addListener(syncSideButton);
+  syncSideButton();
+  $("open-side").addEventListener("click", function () {
+    if (wide.matches) setCollapsed(!$("app").classList.contains("side-collapsed"));
+    else setSide(!$("app").classList.contains("side-open"));
+  });
+  $("open-phone").addEventListener("click", function () { openSheet("phone"); });
   $("scrim").addEventListener("click", function () { setSide(false); });
-  $("side").addEventListener("click", function (e) { if (e.target.closest(".cds--side-nav__link, #add-device, .closes-side")) setSide(false); });
+  $("side").addEventListener("click", function (e) { if (e.target.closest(".cds--side-nav__link, #add-device, #open-phone, .closes-side")) setSide(false); });
   $("add-device").addEventListener("click", function () { openSheet("devices"); });
   $("open-models").addEventListener("click", function () { openSheet("models"); });
   $("open-map").addEventListener("click", function () { openSheet("devices"); });
-  $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; saveChat(); threadKey = ""; render(); $("field").focus(); });
+  $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; threadKey = ""; render(); $("field").focus(); });
   $("sheet-layer").addEventListener("click", function (e) { if (e.target === this || e.target.closest("[data-close]")) closeSheet(); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { if (sheet) closeSheet(); else setSide(false); }

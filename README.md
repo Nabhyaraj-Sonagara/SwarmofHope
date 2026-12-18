@@ -53,12 +53,13 @@ swarmofhope selftest
    - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
-   - The window keeps its own chat history. A browser tab keeps a separate one.
+   - The app opens to a new chat each time. Chats are not saved.
+   - On a wide screen, the menu button (top left) hides or shows the side panel.
 2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: Llama and Qwen2 family models in safetensors (for example SmolLM2-360M-Instruct and Qwen2.5 0.5B, 1.5B and 3B Instruct).
 3. Ask a question. With no room, the model runs on this device only.
 4. To use the memory of more devices, start a **room** (below). The **Devices** dialog shows how the model is split: which device holds which layers and how long each step takes.
 
-To use the app on a phone or tablet, open the link under **Use on a phone** (in the side panel) on it. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
+To use the app on a phone or tablet, click **Use on a phone** (at the bottom of the side panel) and open its link on the phone or tablet. On a phone, use **Add to Home Screen** to keep it as an app. (Phones and tablets use the app. They do not hold layers.)
 
 ### Rooms
 
@@ -74,7 +75,7 @@ A room lets other devices on the same network lend their memory to one device, t
 Chat in a room:
 - Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
 - The host answers one question at a time. Questions from the host, its phones and the members wait in one queue, in the order they arrive at the host. A waiting question shows how many questions are before it. At most 20 questions can wait.
-- Each chat shows only on the device that asked: it stays in that browser. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
+- Each chat shows only on the device that asked, and only until that app or page closes. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
 - A member sends the room code only to a host that first proves that it knows the code (`GET /api/room/hello`: a challenge with an HMAC of a slow PBKDF2 key).
 - The host and the members need version 0.3.0 or later.
 
