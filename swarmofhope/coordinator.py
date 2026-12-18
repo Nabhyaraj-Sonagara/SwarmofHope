@@ -35,7 +35,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import __version__, balance, discovery, protocol, rooms, sysinfo
-from .model import Config, Stage
+from .model import FAMILIES, Config, Stage
 from .mlx_engine import make_stage
 from .plan import layer_bytes_from_store
 from .speculative import AdaptiveK, LookupDrafter, ModelDrafter, same_tokens, verify
@@ -253,6 +253,7 @@ class LocalModel:
     tokenizer: object = None
     chat_format: str = "plain"
     stop_ids: set = field(default_factory=set)
+    template: object = None  # ChatTemplate, for chat_format "template"
 
     @property
     def total_bytes(self) -> int:
@@ -266,7 +267,8 @@ class LocalModel:
         per, embed, head = self.sizes("int8")
         return {"id": self.id, "name": display_name(self.id), "layers": self.cfg.num_layers,
                 "memory_gb": round(self.total_bytes / 2**30, 2),
-                "memory_gb_int8": round((sum(per) + embed + head) / 2**30, 2), "family": self.cfg.model_type,
+                "memory_gb_int8": round((sum(per) + embed + head) / 2**30, 2),
+                "family": FAMILIES.get(self.cfg.model_type, self.cfg.model_type),
                 "chat": self.chat_format}
 
 
@@ -274,7 +276,7 @@ def display_name(model_id: str) -> str:
     return model_id.split("--")[-1].replace("-", " ")
 
 
-SUPPORTED = ("llama", "qwen2")
+SUPPORTED = tuple(FAMILIES)
 
 
 def load_local_model(folder: str, model_id: str) -> LocalModel:
@@ -307,11 +309,84 @@ def load_local_model(folder: str, model_id: str) -> LocalModel:
             for t in ("<|eot_id|>", "<|end_of_text|>"):
                 if t in vocab:
                     m.stop_ids.add(vocab[t])
+        elif "<start_of_turn>" in vocab:  # Gemma
+            m.chat_format = "gemma"
+            m.stop_ids.add(vocab["<end_of_turn>"])
+        elif "<|assistant|>" in vocab and "<|end|>" in vocab:  # Phi-3
+            m.chat_format = "phi3"
+            m.stop_ids.add(vocab["<|end|>"])
+        else:  # any other model: the chat template that comes with it (Mistral, SmolLM, ...)
+            m.template = ChatTemplate.load(folder)
+            if m.template is not None:
+                m.chat_format = "template"
+                if m.template.eos_token in vocab:
+                    m.stop_ids.add(vocab[m.template.eos_token])
     return m
 
 
-def render_chat(fmt: str, messages: list[dict]) -> str:
+class ChatTemplate:
+    """The Jinja chat template of a model (tokenizer_config.json or chat_template.jinja)."""
+
+    def __init__(self, source: str, bos_token: str = "", eos_token: str = ""):
+        from jinja2.sandbox import ImmutableSandboxedEnvironment
+
+        def raise_exception(msg):
+            raise ValueError(msg)
+
+        env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
+        env.globals["raise_exception"] = raise_exception
+        env.globals["strftime_now"] = lambda fmt: time.strftime(fmt)
+        self.template = env.from_string(source)
+        self.bos_token, self.eos_token = bos_token, eos_token
+
+    @classmethod
+    def load(cls, folder: str) -> "ChatTemplate | None":
+        """None when the model has no template, or jinja2 is not installed."""
+        tc = {}
+        try:
+            with open(os.path.join(folder, "tokenizer_config.json")) as f:
+                tc = json.load(f)
+        except (OSError, ValueError):
+            pass
+        source = tc.get("chat_template")
+        if isinstance(source, list):  # named templates
+            source = next((t.get("template") for t in source if t.get("name") == "default"), None)
+        jp = os.path.join(folder, "chat_template.jinja")
+        if os.path.exists(jp):
+            with open(jp) as f:
+                source = f.read()
+        if not isinstance(source, str) or not source:
+            return None
+        token = lambda v: (v.get("content", "") if isinstance(v, dict) else v) or ""
+        try:
+            return cls(source, token(tc.get("bos_token")), token(tc.get("eos_token")))
+        except Exception:  # no jinja2, or a template it cannot read
+            return None
+
+    def render(self, messages: list[dict]) -> str:
+        return self.template.render(messages=messages, add_generation_prompt=True,
+                                    bos_token=self.bos_token, eos_token=self.eos_token)
+
+
+def render_chat(fmt: str, messages: list[dict], template: "ChatTemplate | None" = None) -> str:
     """Turn chat messages into the prompt text the model was trained on."""
+    if fmt == "template" and template is not None:
+        try:
+            return template.render(messages)
+        except Exception:
+            pass  # a template that refuses these messages (for example a system message): plain text
+    if fmt == "gemma":  # no system role: it goes before the first user message
+        out, system = "<bos>", ""
+        for m in messages:
+            if m["role"] == "system":
+                system += m["content"] + "\n\n"
+                continue
+            content = system + m["content"] if m["role"] == "user" else m["content"]
+            system = "" if m["role"] == "user" else system
+            out += f"<start_of_turn>{'model' if m['role'] == 'assistant' else 'user'}\n{content}<end_of_turn>\n"
+        return out + "<start_of_turn>model\n"
+    if fmt == "phi3":
+        return "".join(f"<|{m['role']}|>\n{m['content']}<|end|>\n" for m in messages) + "<|assistant|>\n"
     if fmt == "chatml":
         msgs = messages if messages and messages[0]["role"] == "system" else (
             [{"role": "system", "content": "You are a helpful assistant."}] + messages)
@@ -495,7 +570,8 @@ class Coordinator:
                 try:
                     with open(os.path.join(folder, "config.json")) as f:
                         c = json.load(f)
-                    out.append({"id": name, "name": display_name(name), "family": c.get("model_type"),
+                    out.append({"id": name, "name": display_name(name),
+                                "family": FAMILIES.get(c.get("model_type"), c.get("model_type")),
                                 "layers": c.get("num_hidden_layers"), "supported": c.get("model_type") in SUPPORTED,
                                 "incomplete": bool(incomplete_files(folder))})
                 except Exception:

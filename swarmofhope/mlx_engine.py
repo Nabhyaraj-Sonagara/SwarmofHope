@@ -30,7 +30,7 @@ import time
 
 import numpy as np
 
-from .model import WEIGHTS, Config, Stage
+from .model import WEIGHTS, Config, Stage, norm_weight, split_fused
 from .weights import WeightStore
 
 GROUP = 64  # 4-bit: one scale and one offset per 64 weights
@@ -142,30 +142,55 @@ class _Linear:
         return self.w[ids]
 
 
-def _vec(store, name):
+def _vec(store, name, cfg: Config | None = None):
     import mlx.core as mx
-    return mx.array(np.asarray(store.get(name), np.float32)).astype(mx.bfloat16)
+    w = norm_weight(store, name, cfg) if cfg is not None else np.asarray(store.get(name), np.float32)
+    return mx.array(w).astype(mx.bfloat16)
+
+
+def _act(x, kind: str):
+    import mlx.core as mx
+    if kind == "gelu_tanh":
+        return 0.5 * x * (1 + mx.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)))
+    return x * mx.sigmoid(x)
 
 
 class _Layer:
     def __init__(self, store, cfg: Config, i: int, weights: str):
         p = f"model.layers.{i}."
+        fused = split_fused(store, p, cfg)  # Phi-3
         opt = lambda n: store.get(p + n) if (p + n) in store else None
-        lin = lambda n: _Linear(store.get(p + n + ".weight"), weights, opt(n + ".bias"))
-        self.in_norm = _vec(store, p + "input_layernorm.weight")
-        self.post_norm = _vec(store, p + "post_attention_layernorm.weight")
+        lin = lambda n: _Linear(fused[n + ".weight"] if (n + ".weight") in fused else store.get(p + n + ".weight"),
+                                weights, opt(n + ".bias"))
+        norm = lambda n: _vec(store, p + n, cfg) if (p + n) in store else None
+        self.in_norm = norm("input_layernorm.weight")
+        self.post_norm = norm("post_attention_layernorm.weight")
+        self.pre_ff_norm = norm("pre_feedforward_layernorm.weight")  # Gemma 2 and 3
+        self.post_ff_norm = norm("post_feedforward_layernorm.weight")
+        self.q_norm, self.k_norm = norm("self_attn.q_norm.weight"), norm("self_attn.k_norm.weight")  # Qwen3, Gemma 3
         self.q, self.k, self.v, self.o = (lin("self_attn." + n) for n in ("q_proj", "k_proj", "v_proj", "o_proj"))
         self.gate, self.up, self.down = (lin("mlp." + n) for n in ("gate_proj", "up_proj", "down_proj"))
         self.cfg = cfg
+        self.window = cfg.window(i)
+        rope = cfg.rope(i)
+        self.rope_dims, self.rope_mscale = rope.dims, rope.mscale
+        self.rope_freqs = mx_array_f32(1.0 / rope.inv_freq)
 
     def arrays(self):
-        out = [self.in_norm, self.post_norm]
+        out = [a for a in (self.in_norm, self.post_norm, self.pre_ff_norm, self.post_ff_norm, self.q_norm, self.k_norm)
+               if a is not None]
         for lin in (self.q, self.k, self.v, self.o, self.gate, self.up, self.down):
             out += lin.arrays()
         return out
 
     def nbytes(self) -> int:
         return sum(a.nbytes for a in self.arrays())
+
+    def _rope(self, x, pos: int):
+        import mlx.core as mx
+        if self.rope_mscale != 1.0:
+            x = x * self.rope_mscale
+        return mx.fast.rope(x, self.rope_dims, traditional=False, base=None, scale=1.0, offset=pos, freqs=self.rope_freqs)
 
     def forward(self, x, pos: int, cache: "_KV"):
         import mlx.core as mx
@@ -176,14 +201,46 @@ class _Layer:
         q = self.q(h).reshape(1, T, H, D).transpose(0, 2, 1, 3)
         k = self.k(h).reshape(1, T, KV, D).transpose(0, 2, 1, 3)
         v = self.v(h).reshape(1, T, KV, D).transpose(0, 2, 1, 3)
-        q = mx.fast.rope(q, D, traditional=False, base=cfg.rope_theta, scale=1.0, offset=pos)
-        k = mx.fast.rope(k, D, traditional=False, base=cfg.rope_theta, scale=1.0, offset=pos)
+        if self.q_norm is not None:
+            q = mx.fast.rms_norm(q, self.q_norm, cfg.rms_eps)
+            k = mx.fast.rms_norm(k, self.k_norm, cfg.rms_eps)
+        q, k = self._rope(q, pos), self._rope(k, pos)
         K, V = cache.append(k, v)
-        o = mx.fast.scaled_dot_product_attention(q, K, V, scale=D ** -0.5, mask="causal" if T > 1 else None)
-        x = x + self.o(o.transpose(0, 2, 1, 3).reshape(T, H * D))
+        S = K.shape[2]
+        scale = cfg.attn_scale or D ** -0.5
+        mask = None
+        if self.window and S > self.window or cfg.attn_softcap:
+            qpos = mx.arange(pos, pos + T)[:, None]
+            kpos = mx.arange(S)[None, :]
+            keep = kpos <= qpos
+            if self.window:
+                keep = keep & (kpos > qpos - self.window)
+            mask = keep
+        elif T > 1:
+            mask = "causal"
+        if cfg.attn_softcap:  # Gemma 2: not in the fused kernel, so by hand (in float32)
+            G = H // KV
+            qg = (q.astype(mx.float32) * scale).reshape(1, KV, G, T, D)
+            s = qg @ K.astype(mx.float32)[:, :, None].swapaxes(-1, -2)  # (1, KV, G, T, S)
+            s = mx.tanh(s / cfg.attn_softcap) * cfg.attn_softcap
+            s = mx.where(mask, s, -mx.inf)
+            o = (mx.softmax(s, axis=-1) @ V.astype(mx.float32)[:, :, None]).reshape(1, H, T, D).astype(x.dtype)
+        else:
+            o = mx.fast.scaled_dot_product_attention(q, K, V, scale=scale, mask=mask)
+        out = self.o(o.transpose(0, 2, 1, 3).reshape(T, H * D))
+        if self.pre_ff_norm is not None:  # Gemma 2 and 3: norms around attention output and MLP
+            x = x + mx.fast.rms_norm(out, self.post_norm, cfg.rms_eps)
+            h = mx.fast.rms_norm(x, self.pre_ff_norm, cfg.rms_eps)
+            y = self.down(_act(self.gate(h), cfg.act) * self.up(h))
+            return x + mx.fast.rms_norm(y, self.post_ff_norm, cfg.rms_eps)
+        x = x + out
         h = mx.fast.rms_norm(x, self.post_norm, cfg.rms_eps)
-        g = self.gate(h)
-        return x + self.down(g * mx.sigmoid(g) * self.up(h))
+        return x + self.down(_act(self.gate(h), cfg.act) * self.up(h))
+
+
+def mx_array_f32(a):
+    import mlx.core as mx
+    return mx.array(np.asarray(a, np.float32))
 
 
 class _KV:
@@ -266,7 +323,7 @@ class MLXStage(Stage):
             if reuse is not None and reuse.is_last:
                 self.final_norm, self.head = reuse.final_norm, reuse.head
             else:
-                self.final_norm = _vec(store, "model.norm.weight")
+                self.final_norm = _vec(store, "model.norm.weight", cfg)
                 if "lm_head.weight" in store and not cfg.tie_embeddings:
                     self.head = _Linear(store.get("lm_head.weight"), weights)
                 elif self.embed is not None:
@@ -358,6 +415,8 @@ class MLXStage(Stage):
         import mlx.core as mx
         if self.is_first:
             h = self.embed.rows(mx.array(np.asarray(x, dtype=np.int64).astype(np.int32)))
+            if self.cfg.embed_scale != 1.0:
+                h = h * self.cfg.embed_scale
         else:
             h = mx.array(np.asarray(x, np.float32)).astype(mx.bfloat16)
         for layer, cache in zip(self.layers, caches):
@@ -367,5 +426,7 @@ class MLXStage(Stage):
                 h = h[-1:]
             h = self.head(mx.fast.rms_norm(h, self.final_norm, self.cfg.rms_eps))
         out = h.astype(mx.float32)
+        if self.is_last and self.cfg.final_softcap:
+            out = mx.tanh(out / self.cfg.final_softcap) * self.cfg.final_softcap
         mx.eval(out, *[a for c in caches for a in (c.k, c.v)])
         return np.array(out)

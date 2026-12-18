@@ -1,7 +1,10 @@
 """A sub-network: one slice of the layers of a decoder-only LLM.
 
-Supports the Llama and Qwen2 family (RMSNorm, rotary positions, grouped
-query attention, SwiGLU MLP). Qwen2.5 models add a bias to q, k and v.
+Supports decoder-only models of these families (see FAMILIES): Llama (also Llama 3 rope scaling,
+SmolLM), Mistral, Qwen2 (a bias on q, k and v), Qwen3 (a norm on q and k), Gemma, Gemma 2 and
+Gemma 3 (text) (norms around the MLP, GELU, soft caps, sliding-window layers) and Phi-3 (fused
+qkv and gate/up matrices, partial and "longrope" rotary positions). All of them are RMSNorm,
+rotary positions, grouped query attention and a gated MLP; the differences are in Config.
 Only numpy is needed, so a node can run on a laptop or on a phone.
 
 A Stage holds layers [start, end). The first stage also holds the token
@@ -23,6 +26,56 @@ import numpy as np
 from .weights import WeightStore
 
 
+# model_type in config.json -> the family name shown to people
+FAMILIES = {
+    "llama": "Llama", "mistral": "Mistral", "qwen2": "Qwen2", "qwen3": "Qwen3", "gemma": "Gemma",
+    "gemma2": "Gemma 2", "gemma3_text": "Gemma 3", "phi3": "Phi-3",
+}
+
+
+@dataclass
+class Rope:
+    """Rotary positions of one kind of layer: the frequencies of the first `dims` numbers of a head."""
+    inv_freq: np.ndarray  # (dims // 2,) float64
+    dims: int
+    mscale: float = 1.0   # cos and sin are multiplied by this ("longrope")
+
+
+def _rope(c: dict, p: dict, head_dim: int) -> Rope:
+    """One Rope from a rope parameter dict p (rope_type, rope_theta, factor, ...) of config c."""
+    kind = p.get("rope_type", p.get("type")) or "default"
+    theta = float(p.get("rope_theta", c.get("rope_theta", 10000.0)))
+    partial = float(p.get("partial_rotary_factor", c.get("partial_rotary_factor", 1.0)) or 1.0)
+    dims = int(head_dim * partial)
+    inv = 1.0 / (theta ** (np.arange(0, dims, 2, dtype=np.float64) / dims))
+    mscale = 1.0
+    if kind == "linear":
+        inv = inv / float(p["factor"])
+    elif kind == "llama3":
+        factor, low, high = float(p["factor"]), float(p["low_freq_factor"]), float(p["high_freq_factor"])
+        old = float(p["original_max_position_embeddings"])
+        wavelen = 2 * np.pi / inv
+        scaled = np.where(wavelen > old / low, inv / factor, inv)
+        smooth = (old / wavelen - low) / (high - low)
+        smoothed = (1 - smooth) * scaled / factor + smooth * scaled
+        medium = (wavelen >= old / high) & (wavelen <= old / low)
+        inv = np.where(medium, smoothed, scaled)
+    elif kind in ("longrope", "su"):
+        # Phi-3.5 / Phi-4-mini. The "short" factors serve contexts up to original_max_position_embeddings;
+        # this engine keeps to them (the "long" ones apply only past that length).
+        old = float(p.get("original_max_position_embeddings") or c.get("original_max_position_embeddings")
+                    or c.get("max_position_embeddings"))
+        if c.get("original_max_position_embeddings"):
+            factor = c.get("max_position_embeddings", old) / old
+        else:
+            factor = float(p.get("factor") or 1.0)
+        inv = inv / np.asarray(p["short_factor"], np.float64)
+        mscale = p.get("attention_factor") or (1.0 if factor <= 1 else float(np.sqrt(1 + np.log(factor) / np.log(old))))
+    elif kind != "default":
+        raise NotImplementedError(f"rope type {kind!r} is not supported yet")
+    return Rope(inv, dims, float(mscale))
+
+
 @dataclass
 class Config:
     hidden_size: int
@@ -37,6 +90,26 @@ class Config:
     tie_embeddings: bool
     eos_ids: tuple[int, ...]
     model_type: str
+    # How the families differ (the defaults are Llama's)
+    act: str = "silu"                 # the MLP gate: "silu" or "gelu_tanh" (Gemma)
+    norm_offset: float = 0.0          # Gemma norms multiply by (1 + weight)
+    embed_scale: float = 1.0          # Gemma multiplies the embedding by sqrt(hidden_size)
+    attn_scale: float = 0.0           # scores are q.k * attn_scale (0: 1 / sqrt(head_dim))
+    attn_softcap: float = 0.0         # Gemma 2: scores = cap * tanh(scores / cap)
+    final_softcap: float = 0.0        # Gemma 2: the same on the logits
+    sliding_window: int = 0           # a "sliding" layer looks at the last sliding_window tokens only
+    layer_types: tuple = ()           # "full" or "sliding" for each layer (empty: all "full")
+    ropes: dict = None                # "full"/"sliding" -> Rope
+
+    def layer_type(self, i: int) -> str:
+        return self.layer_types[i] if self.layer_types else "full"
+
+    def window(self, i: int) -> int:
+        """How many of the latest tokens layer i looks at (0: all)."""
+        return self.sliding_window if self.layer_type(i) == "sliding" else 0
+
+    def rope(self, i: int) -> Rope:
+        return self.ropes[self.layer_type(i)]
 
     @classmethod
     def load(cls, model_dir: str) -> "Config":
@@ -62,25 +135,73 @@ class Config:
             eos_ids = tuple(eos)
         else:
             eos_ids = (eos,)
-        # older configs keep rope_theta at the top level; Transformers 5 writes "rope_parameters"
-        rope = c.get("rope_parameters") or c.get("rope_scaling") or {}
-        rope_type = rope.get("rope_type", rope.get("type"))
-        if rope_type not in (None, "default"):
-            raise NotImplementedError(f"rope type {rope_type!r} is not supported yet")
-        rope_theta = rope.get("rope_theta", c.get("rope_theta", 10000.0))
+        mt = c.get("model_type", "llama")
+        if mt not in FAMILIES:
+            raise NotImplementedError(f"model type {mt!r} is not supported (only {', '.join(FAMILIES)})")
+        head_dim = c.get("head_dim") or c["hidden_size"] // heads
+        n = c["num_hidden_layers"]
+        gemma = mt.startswith("gemma")
+
+        # Sliding-window layers: Mistral (all layers, when sliding_window is set), Gemma 2 (every other
+        # layer), Gemma 3 (5 of each 6). Newer configs list them in "layer_types".
+        window = int(c.get("sliding_window") or 0)
+        if mt in ("qwen2", "qwen3") and not c.get("use_sliding_window"):
+            window = 0
+        types = c.get("layer_types")
+        if types:
+            types = tuple("sliding" if t == "sliding_attention" else "full" for t in types)
+        elif mt == "gemma2":
+            types = tuple("sliding" if i % 2 == 0 else "full" for i in range(n))
+        elif mt == "gemma3_text":
+            pattern = int(c.get("sliding_window_pattern") or 6)
+            types = tuple("full" if (i + 1) % pattern == 0 else "sliding" for i in range(n))
+        elif window:
+            types = ("sliding",) * n
+        else:
+            types = ()
+        if not window:
+            types = ()
+
+        # Rotary positions. Older configs keep rope_theta at the top level and the scaling in
+        # "rope_scaling"; Transformers 5 writes "rope_parameters", for Gemma 3 one for each layer type.
+        rp = c.get("rope_parameters") or c.get("rope_scaling") or {}
+        if "full_attention" in rp or "sliding_attention" in rp:
+            full_p = rp.get("full_attention") or {}
+            local_p = rp.get("sliding_attention") or full_p
+        else:
+            full_p = rp
+            local_p = {"rope_type": "default", "rope_theta": c["rope_local_base_freq"]} if c.get("rope_local_base_freq") else rp
+        full_rope = _rope(c, full_p, head_dim)
+        ropes = {"full": full_rope, "sliding": full_rope if local_p is full_p else _rope(c, local_p, head_dim)}
+
+        scalar = c.get("query_pre_attn_scalar")
+        act = c.get("hidden_activation") or c.get("hidden_act") or "silu"
+        if act.startswith("gelu"):
+            act = "gelu_tanh"
+        elif act not in ("silu", "swish"):
+            raise NotImplementedError(f"activation {act!r} is not supported yet")
         return cls(
             hidden_size=c["hidden_size"],
-            num_layers=c["num_hidden_layers"],
+            num_layers=n,
             num_heads=heads,
             num_kv_heads=c.get("num_key_value_heads", heads),
-            head_dim=c.get("head_dim") or c["hidden_size"] // heads,
+            head_dim=head_dim,
             intermediate_size=c["intermediate_size"],
             vocab_size=c["vocab_size"],
             rms_eps=c.get("rms_norm_eps", 1e-6),
-            rope_theta=rope_theta,
-            tie_embeddings=c.get("tie_word_embeddings", False),
+            rope_theta=float(full_p.get("rope_theta", c.get("rope_theta", 10000.0))),
+            tie_embeddings=c.get("tie_word_embeddings", gemma),
             eos_ids=eos_ids,
-            model_type=c.get("model_type", "llama"),
+            model_type=mt,
+            act="gelu_tanh" if act == "gelu_tanh" else "silu",
+            norm_offset=1.0 if gemma else 0.0,
+            embed_scale=float(np.float32(c["hidden_size"] ** 0.5)) if gemma else 1.0,
+            attn_scale=float(scalar) ** -0.5 if scalar else 0.0,
+            attn_softcap=float(c.get("attn_logit_softcapping") or 0.0),
+            final_softcap=float(c.get("final_logit_softcapping") or 0.0),
+            sliding_window=window,
+            layer_types=types,
+            ropes=ropes,
         )
 
 
@@ -91,6 +212,40 @@ def rms_norm(x: np.ndarray, w: np.ndarray, eps: float) -> np.ndarray:
 
 def silu(x: np.ndarray) -> np.ndarray:
     return x / (1.0 + np.exp(-x))
+
+
+def gelu_tanh(x: np.ndarray) -> np.ndarray:
+    return np.float32(0.5) * x * (1 + np.tanh(np.float32(0.7978845608028654) * (x + np.float32(0.044715) * x * x * x)))
+
+
+ACTS = {"silu": silu, "gelu_tanh": gelu_tanh}
+
+
+def softcap(x: np.ndarray, cap: float) -> np.ndarray:
+    return np.tanh(x / np.float32(cap)) * np.float32(cap) if cap else x
+
+
+def split_fused(store, p: str, cfg: "Config") -> dict:
+    """Phi-3 keeps q, k and v in one matrix (qkv_proj), and gate and up in one (gate_up_proj).
+
+    Returns the separate matrices, named as in the other families, for the layer with prefix p.
+    """
+    out = {}
+    if (p + "self_attn.qkv_proj.weight") in store:
+        w = store.get(p + "self_attn.qkv_proj.weight")
+        q, kv = cfg.num_heads * cfg.head_dim, cfg.num_kv_heads * cfg.head_dim
+        out["self_attn.q_proj.weight"], out["self_attn.k_proj.weight"], out["self_attn.v_proj.weight"] = \
+            w[:q], w[q:q + kv], w[q + kv:q + 2 * kv]
+    if (p + "mlp.gate_up_proj.weight") in store:
+        w = store.get(p + "mlp.gate_up_proj.weight")
+        out["mlp.gate_proj.weight"], out["mlp.up_proj.weight"] = w[: w.shape[0] // 2], w[w.shape[0] // 2:]
+    return out
+
+
+def norm_weight(store, name: str, cfg: "Config") -> np.ndarray:
+    """A norm weight as it multiplies: Gemma keeps (weight - 1) in the file."""
+    w = np.asarray(store.get(name), np.float32)
+    return w + np.float32(cfg.norm_offset) if cfg.norm_offset else w
 
 
 def softmax(x: np.ndarray, axis: int = -1) -> np.ndarray:
@@ -173,21 +328,31 @@ class KVCache:
 class Layer:
     def __init__(self, store: WeightStore, cfg: Config, i: int, weights: str = "float32"):
         p = f"model.layers.{i}."
-        t = lambda n: _matrix(store.get(p + n), weights)  # used as (in, out)
+        fused = split_fused(store, p, cfg)
+        get = lambda n: fused[n] if n in fused else store.get(p + n)
+        t = lambda n: _matrix(get(n), weights)  # used as (in, out)
         opt = lambda n: store.get(p + n) if (p + n) in store else None
-        self.in_norm = store.get(p + "input_layernorm.weight")
-        self.post_norm = store.get(p + "post_attention_layernorm.weight")
+        norm = lambda n: norm_weight(store, p + n, cfg) if (p + n) in store else None
+        self.in_norm = norm("input_layernorm.weight")
+        self.post_norm = norm("post_attention_layernorm.weight")
+        # Gemma 2 and 3: post_norm is on the attention output, and these two go around the MLP
+        self.pre_ff_norm = norm("pre_feedforward_layernorm.weight")
+        self.post_ff_norm = norm("post_feedforward_layernorm.weight")
+        self.q_norm, self.k_norm = norm("self_attn.q_norm.weight"), norm("self_attn.k_norm.weight")  # Qwen3, Gemma 3
         self.wq, self.wk, self.wv = t("self_attn.q_proj.weight"), t("self_attn.k_proj.weight"), t("self_attn.v_proj.weight")
         self.bq, self.bk, self.bv = opt("self_attn.q_proj.bias"), opt("self_attn.k_proj.bias"), opt("self_attn.v_proj.bias")
         self.wo = t("self_attn.o_proj.weight")
         self.bo = opt("self_attn.o_proj.bias")
         self.w_gate, self.w_up, self.w_down = t("mlp.gate_proj.weight"), t("mlp.up_proj.weight"), t("mlp.down_proj.weight")
         self.cfg = cfg
+        self.window = cfg.window(i)
+        self.rope = cfg.rope(i)
 
     def nbytes(self) -> int:
         return sum(v.nbytes for v in vars(self).values() if isinstance(v, (np.ndarray, QLinear)))
 
-    def forward(self, x: np.ndarray, cos: np.ndarray, sin: np.ndarray, cache: KVCache) -> np.ndarray:
+    def forward(self, x: np.ndarray, tables: "RopeTables", cache: KVCache) -> np.ndarray:
+        """tables: cos and sin for the positions of x."""
         cfg = self.cfg
         T = x.shape[0]
         H, KV, D = cfg.num_heads, cfg.num_kv_heads, cfg.head_dim
@@ -203,6 +368,10 @@ class Layer:
         q = q.reshape(T, H, D).transpose(1, 0, 2)  # (H, T, D)
         k = k.reshape(T, KV, D).transpose(1, 0, 2)
         v = v.reshape(T, KV, D).transpose(1, 0, 2)
+        if self.q_norm is not None:
+            q = rms_norm(q, self.q_norm, cfg.rms_eps)
+            k = rms_norm(k, self.k_norm, cfg.rms_eps)
+        cos, sin = tables.get(self.rope)
         q = apply_rope(q, cos, sin)
         k = apply_rope(k, cos, sin)
 
@@ -211,33 +380,64 @@ class Layer:
         S = K.shape[1]
         group = H // KV
         qg = q.reshape(KV, group, T, D)
-        scores = np.einsum("kgtd,ksd->kgts", qg, K) * np.float32(1.0 / D**0.5)  # keep float32
+        scale = cfg.attn_scale or 1.0 / D**0.5
+        scores = np.einsum("kgtd,ksd->kgts", qg, K) * np.float32(scale)  # keep float32
+        scores = softcap(scores, cfg.attn_softcap)
+        qpos = past + np.arange(T)
+        mask = None
         if T > 1:
             # causal mask: query t (at position past + t) sees keys 0 .. past + t
-            mask = np.arange(S)[None, :] > (past + np.arange(T))[:, None]
+            mask = np.arange(S)[None, :] > qpos[:, None]
+        if self.window and S > self.window:
+            # a sliding layer sees only the last `window` positions (itself included)
+            old = np.arange(S)[None, :] <= (qpos[:, None] - self.window)
+            mask = old if mask is None else (mask | old)
+        if mask is not None:
             scores = np.where(mask, -np.inf, scores)
         attn = softmax(scores, axis=-1)
         out = np.einsum("kgts,ksd->kgtd", attn, V).reshape(H, T, D)
         out = out.transpose(1, 0, 2).reshape(T, H * D) @ self.wo
         if self.bo is not None:
             out += self.bo
-        x = x + out
 
+        act = ACTS[cfg.act]
+        if self.pre_ff_norm is not None:  # Gemma 2 and 3
+            x = x + rms_norm(out, self.post_norm, cfg.rms_eps)
+            h = rms_norm(x, self.pre_ff_norm, cfg.rms_eps)
+            y = (act(h @ self.w_gate) * (h @ self.w_up)) @ self.w_down
+            return x + rms_norm(y, self.post_ff_norm, cfg.rms_eps)
+        x = x + out
         h = rms_norm(x, self.post_norm, cfg.rms_eps)
-        x = x + (silu(h @ self.w_gate) * (h @ self.w_up)) @ self.w_down
+        x = x + (act(h @ self.w_gate) * (h @ self.w_up)) @ self.w_down
         return x
 
 
-def rope_tables(cfg: Config, positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    D = cfg.head_dim
-    inv_freq = 1.0 / (cfg.rope_theta ** (np.arange(0, D, 2, dtype=np.float64) / D))
-    freqs = np.outer(positions.astype(np.float64), inv_freq)
-    emb = np.concatenate([freqs, freqs], axis=-1)
-    return np.cos(emb).astype(np.float32), np.sin(emb).astype(np.float32)
+class RopeTables:
+    """cos and sin at some positions, computed once for each Rope (each kind of layer) that asks."""
+
+    def __init__(self, positions: np.ndarray):
+        self.positions = positions.astype(np.float64)
+        self._done: dict = {}
+
+    def get(self, r: Rope) -> tuple[np.ndarray, np.ndarray]:
+        key = (r.inv_freq.tobytes(), r.mscale)
+        if key not in self._done:
+            freqs = np.outer(self.positions, r.inv_freq)
+            emb = np.concatenate([freqs, freqs], axis=-1)
+            self._done[key] = ((np.cos(emb) * r.mscale).astype(np.float32), (np.sin(emb) * r.mscale).astype(np.float32))
+        return self._done[key]
+
+
+def rope_tables(cfg: Config, positions: np.ndarray) -> RopeTables:
+    return RopeTables(positions)
 
 
 def apply_rope(x: np.ndarray, cos: np.ndarray, sin: np.ndarray) -> np.ndarray:
-    half = x.shape[-1] // 2
+    """Rotate the first cos.shape[-1] numbers of each head (all of them, but for partial rotary)."""
+    dims = cos.shape[-1]
+    if dims < x.shape[-1]:
+        return np.concatenate([apply_rope(x[..., :dims], cos, sin), x[..., dims:]], axis=-1)
+    half = dims // 2
     rotated = np.concatenate([-x[..., half:], x[..., :half]], axis=-1)
     return x * cos + rotated * sin
 
@@ -296,7 +496,7 @@ class Stage:
             if reuse is not None and reuse.is_last:
                 self.final_norm, self.head = reuse.final_norm, reuse.head
             else:
-                self.final_norm = store.get("model.norm.weight")
+                self.final_norm = norm_weight(store, "model.norm.weight", self.cfg)
                 if "lm_head.weight" in store and not self.cfg.tie_embeddings:
                     self.head = _matrix(store.get("lm_head.weight"), weights)
                 elif isinstance(self.embed, QLinear):
@@ -416,13 +616,15 @@ class Stage:
         caches = self._cache(session, pos)
         if self.is_first:
             x = self.embed[np.asarray(x, dtype=np.int64)]
+            if self.cfg.embed_scale != 1.0:
+                x = x * np.float32(self.cfg.embed_scale)
         x = np.asarray(x, dtype=np.float32)
         T = x.shape[0]
-        cos, sin = rope_tables(self.cfg, np.arange(pos, pos + T))
+        tables = rope_tables(self.cfg, np.arange(pos, pos + T))
         for layer, cache in zip(self.layers, caches):
-            x = layer.forward(x, cos, sin, cache)
+            x = layer.forward(x, tables, cache)
         if self.is_last:
             if not all_logits:
                 x = x[-1:]
-            x = rms_norm(x, self.final_norm, self.cfg.rms_eps) @ self.head
+            x = softcap(rms_norm(x, self.final_norm, self.cfg.rms_eps) @ self.head, self.cfg.final_softcap)
         return x
