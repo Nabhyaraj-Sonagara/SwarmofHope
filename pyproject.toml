@@ -11,11 +11,13 @@ requires-python = ">=3.9"
 license = { text = "Apache-2.0" }
 dependencies = [
     "numpy>=1.22",
-    # An Apple silicon Mac runs its layers on the GPU with MLX (swarmofhope/mlx_engine.py).
-    "mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 [project.optional-dependencies]
+# An Apple silicon Mac runs its layers on the GPU with MLX (swarmofhope/mlx_engine.py). An extra, not a
+# dependency: MLX has no wheels for macOS 12, and there the install must still work, with numpy.
+# On any other device this extra installs nothing.
+mlx = ["mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # The coordinator (the device that runs the app) needs tokenizers. Workers do not.
 app = ["tokenizers>=0.15,<1"]
 # The native Mac/Windows/Linux window. Without it the app opens in the browser.

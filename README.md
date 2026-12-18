@@ -43,7 +43,7 @@ The installer adds Swarm of Hope to the Start menu.
 ### From source
 
 ```bash
-pip install ".[desktop]"    # or ".[app]" with no native window (the app then opens in a browser)
+pip install ".[desktop,mlx]"    # mlx: the GPU on an Apple silicon Mac. Or ".[app]" with no native window (the app then opens in a browser)
 swarmofhope selftest
 ```
 
@@ -130,7 +130,7 @@ Each token makes one trip through every device, so Wi-Fi time is often the slow 
 Each device runs its layers with one of two engines. Devices with different engines can share one model.
 
 - **numpy, on the CPU** (Linux, Windows, Android, Intel Macs): Swarm of Hope's own code, in plain numpy. It runs anywhere, but slowly: it reads every weight as 32 bits for each token.
-- **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the installer include MLX.
+- **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the one-command installer include MLX (the installer needs an arm64 Python; it says at the end whether the Mac runs the model on the GPU). With pip, add the `mlx` extra: `pip install ".[desktop,mlx]"`. MLX needs macOS 13 or later; on macOS 12 the Mac runs numpy.
 - The **Devices** dialog shows the engine of each device under **Runs the model on**.
 - `SWARMOFHOPE_ENGINE=numpy` turns MLX off on a Mac. `SWARMOFHOPE_ENGINE=mlx` uses MLX on any device that has the `mlx` package (on Linux, `pip install "mlx[cpu]"`; that is only for tests, it is slower than numpy).
 

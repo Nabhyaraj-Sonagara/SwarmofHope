@@ -35,13 +35,34 @@ if [ "$TERMUX" = 1 ]; then
   command -v python >/dev/null 2>&1 || die "run: pkg install python python-numpy   then run this installer again"
   python -c "import numpy" 2>/dev/null || die "run: pkg install python-numpy   then run this installer again"
 fi
+# An Apple silicon Mac runs the model on its GPU with MLX, which needs a Python that runs as arm64.
+# A Python that runs under Rosetta (an Intel Homebrew in /usr/local, or a Terminal opened with Rosetta)
+# reports x86_64 and gets only numpy, so there the installer looks for an arm64 Python first.
+APPLE=0
+if [ "$(uname -s)" = Darwin ] && [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
+  APPLE=1
+fi
+py_ok() { "$@" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; }
+py_arm64() { [ "$("$@" -c 'import platform; print(platform.machine())' 2>/dev/null)" = arm64 ]; }
 PY=""
-for c in python3.13 python3.12 python3.11 python3.10 python3.9 python3 python; do
-  if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' 2>/dev/null; then
-    PY="$(command -v "$c")"; break
+CANDIDATES=(python3.13 python3.12 python3.11 python3.10 python3.9 python3 python)
+if [ "$APPLE" = 1 ]; then
+  CANDIDATES=(/opt/homebrew/bin/python3 "${CANDIDATES[@]}")
+fi
+for c in "${CANDIDATES[@]}"; do
+  command -v "$c" >/dev/null 2>&1 && py_ok "$c" || continue
+  if [ "$APPLE" = 1 ] && ! py_arm64 "$c"; then
+    [ -n "$PY" ] || PY="$(command -v "$c")"   # keep it in case no arm64 Python turns up
+    continue
   fi
+  PY="$(command -v "$c")"; break
 done
 [ -n "$PY" ] || die "Python 3.9 or later is necessary. On a Mac: install it from https://www.python.org/downloads/ (or brew install python)."
+if [ "$APPLE" = 1 ] && ! py_arm64 "$PY"; then
+  echo "Note: $PY runs under Rosetta (Intel), so this Mac will run the model on the CPU, not the GPU."
+  echo "      For the GPU: install Python from https://www.python.org/downloads/ (or Homebrew in /opt/homebrew),"
+  echo "      open Terminal without Rosetta, and run this installer again."
+fi
 
 # 2. Get the source.
 say "Getting Swarm of Hope ($REF)..."
@@ -69,11 +90,23 @@ else
 fi
 VPY="$DIR/venv/bin/python"
 "$VPY" -m pip install -q --upgrade pip >/dev/null 2>&1 || true
-if [ "$ROLE" = worker ]; then
-  "$VPY" -m pip install -q "$SRC"
+# [mlx] adds MLX on an Apple silicon Mac (the model runs on the GPU); on other devices it adds nothing.
+# MLX has no build for macOS 12, so if it does not install, the device runs the model with numpy.
+# [desktop] adds pywebview for the app's own window. If it does not install, the app opens in a browser window.
+if [ "$ROLE" = worker ]; then EXTRAS=(""); else EXTRAS=(desktop app); fi
+pip_install() {   # pip_install [mlx]: try each of EXTRAS, with the extra given here added
+  local e x
+  for e in "${EXTRAS[@]}"; do
+    x="$e${e:+${1:+,}}${1:-}"
+    "$VPY" -m pip install -q "$SRC${x:+[$x]}" && return 0
+  done
+  return 1
+}
+if [ "$APPLE" = 1 ]; then
+  pip_install mlx 2>/dev/null || { echo "MLX did not install (it needs macOS 13 or later). Installing without it: the model runs on the CPU."
+                       pip_install ""; } || die "pip could not install Swarm of Hope."
 else
-  # [desktop] adds pywebview for the app's own window. If it does not install, the app opens in a browser window.
-  "$VPY" -m pip install -q "$SRC[desktop]" || "$VPY" -m pip install -q "$SRC[app]"
+  pip_install "" || die "pip could not install Swarm of Hope."
 fi
 
 # 4. The launcher.
@@ -108,6 +141,11 @@ else
 fi
 
 say "Swarm of Hope is installed."
+if [ "$APPLE" = 1 ]; then
+  "$VPY" -c 'from swarmofhope import mlx_engine as m
+s = m.status()
+print("This Mac runs the model on " + ("the GPU (MLX)." if s["engine"] == "mlx" else "the CPU (numpy): " + s["why_not_mlx"]))' || true
+fi
 case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH, or run $BIN/swarmofhope";; esac
 if [ "$ROLE" = worker ]; then
   echo "Lend this device to a swarm:   swarmofhope worker --join <app-address>:8470 --code <group-code>"
