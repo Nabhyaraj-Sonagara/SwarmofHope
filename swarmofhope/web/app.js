@@ -630,6 +630,7 @@
       el("dt", { text: "Status" }), el("dd", { text: { online: "Online", suspect: "Not answering…", offline: "Offline", connecting: "Connecting…" }[d.state] || d.state }),
       el("dt", { text: "Address" }), el("dd", { class: "mono", text: d.address }),
       el("dt", { text: "System" }), el("dd", { text: (d.platform || "Unknown") + (d.cpus ? " · " + d.cpus + " CPUs" : "") }),
+      el("dt", { text: "Runs the model on" }), el("dd", { text: d.engine === "mlx" ? "GPU (Apple MLX)" : "CPU (numpy)" }),
       el("dt", { text: "Memory free" }), el("dd", { text: gb(d.mem_free_gb) + (d.mem_total_gb ? " of " + gb(d.mem_total_gb) : "") }),
       el("dt", { text: "Holds" }), el("dd", { text: d.layers ? layersText(d) : "nothing yet" }),
       el("dt", { text: "Power" }), el("dd", { text: powerText(d) }),
@@ -837,7 +838,7 @@
       [["auto", "Automatic", { weights: "auto" }], ["float32", "Full size", { weights: "float32" }], ["int8", "Compact", { weights: "int8" }]]));
     var wtText = { auto: "The model is kept at full size when it fits, and compact (about a quarter of the memory) when it does not.",
       float32: "The model is kept at full size: the fastest answers and the exact model, but bigger models need more devices.",
-      int8: "The model is kept compact: about a quarter of the memory, so bigger models fit, but each token takes longer to compute and the answers can differ a little." };
+      int8: "The model is kept compact: about a quarter of the memory, so bigger models fit. The answers can differ a little. On a CPU each token takes longer; a Mac GPU keeps it in 4 bits, which is the fastest." };
     kids.push(el("p", { text: wtText[wt.setting || "auto"] + (wt.in_use ? " Now: " + (wt.in_use === "int8" ? "compact." : "full size.") : "") }));
     if (bal.moving) kids.push(notification("Moving parts of the model" + (bal.moving.why ? ": " + bal.moving.why : "") + "…", "info"));
     return el("div", {}, kids);

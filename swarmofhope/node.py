@@ -87,7 +87,8 @@ def main() -> None:
                     help="keep the weights as float32, or as int8 (a quarter of the memory, slower)")
     args = ap.parse_args()
     start, end = (int(v) for v in args.layers.split(":"))
-    stage = Stage(args.model, start, end, weights=args.weights)
+    from .mlx_engine import make_stage
+    stage = make_stage(args.model, start, end, weights=args.weights)
     info = stage.info()
     server = Server((args.host, args.port), Handler)
     server.stage = stage  # type: ignore[attr-defined]

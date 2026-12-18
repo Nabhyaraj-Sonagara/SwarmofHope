@@ -36,6 +36,7 @@ import numpy as np
 
 from . import __version__, balance, discovery, protocol, rooms, sysinfo
 from .model import Config, Stage
+from .mlx_engine import make_stage
 from .plan import layer_bytes_from_store
 from .speculative import AdaptiveK, LookupDrafter, ModelDrafter, same_tokens, verify
 from .weights import WeightStore, incomplete_files
@@ -221,7 +222,7 @@ class Device:
         i = self.info
         return {
             "id": self.id, "name": self.name, "address": self.address, "kind": self.kind, "source": self.source,
-            "platform": i.get("platform", ""), "cpus": i.get("cpus", 0),
+            "platform": i.get("platform", ""), "cpus": i.get("cpus", 0), "engine": i.get("engine", "numpy"),
             "mem_free_gb": round(i.get("mem_budget", 0) / 2**30, 2),
             "mem_total_gb": round(i.get("mem_total", 0) / 2**30, 1),
             "state": self.state, "enabled": self.enabled,
@@ -1302,7 +1303,7 @@ class Coordinator:
                         cfg = Config.load(folder)
                         if not same_tokens(m.folder, folder, m.cfg, cfg):
                             raise ValueError("it does not use the same tokens as the big model")
-                        stage = Stage(folder, 0, cfg.num_layers, max_sessions=1)
+                        stage = make_stage(folder, 0, cfg.num_layers, max_sessions=1)
                         self._drafter, self._draft_bytes = ModelDrafter(stage, draft_id), stage.nbytes()
                         self.log("info", f"{display_name(draft_id)} guesses tokens for {display_name(m.id)}.")
                     except Exception as e:

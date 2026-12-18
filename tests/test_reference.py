@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+os.environ["SWARMOFHOPE_ENGINE"] = "numpy"  # these tests check the numpy engine (tests/test_mlx.py checks MLX)
 
 import numpy as np
 import torch

@@ -44,6 +44,7 @@ jobs:
             --add-data "swarmofhope/web:swarmofhope/web" \
             --collect-submodules swarmofhope \
             --collect-all tokenizers \
+            --collect-all mlx \
             tools/mac_entry.py
           APP=dist/SwarmofHope.app
           PL=$APP/Contents/Info.plist

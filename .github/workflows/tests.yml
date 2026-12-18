@@ -31,6 +31,11 @@ jobs:
         run: python -m tests.test_speculative_balance
       - name: Compact (int8) weights
         run: python -m tests.test_int8
+      - name: The CPU build of MLX (on Linux; the Mac gets the GPU build from the package)
+        if: runner.os == 'Linux'
+        run: python -m pip install "mlx[cpu]"
+      - name: MLX engine (same tokens as numpy, 4-bit, mixed swarm; skips where there is no mlx)
+        run: python -m tests.test_mlx
       - name: Cut-short model downloads (clear error, resume, download again)
         run: python -m tests.test_download
       - name: Speed with and without guesses (tiny random model, simulated Wi-Fi)
