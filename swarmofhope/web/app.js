@@ -61,8 +61,10 @@
 
   function iconButton(name, label, opts) {
     opts = opts || {};
-    return el("button", { type: "button", class: "cds--btn cds--btn--" + (opts.kind || "ghost") + " cds--btn--icon-only" + (opts.size ? " cds--btn--" + opts.size : ""),
+    var b = el("button", { type: "button", class: "cds--btn cds--btn--" + (opts.kind || "ghost") + " cds--btn--icon-only" + (opts.size ? " cds--btn--" + opts.size : ""),
       "aria-label": label, title: label, onclick: opts.onclick }, [icon(name, 16)]);
+    if (opts.cls) b.className += " " + opts.cls;
+    return b;
   }
 
   function statusShape(kind, text) {
@@ -107,11 +109,76 @@
   // ---------------------------------------------------------------- state
   var $ = function (id) { return document.getElementById(id); };
   var status = null;
-  var chat = []; // [{role, content, meta?, kind?}]. Every launch opens a new chat.
+  var chat = []; // [{role, content, meta?, kind?}]. Every launch opens a new chat; past chats are in the side panel.
+  var chatId = null; // the id of this chat in the saved list, once it has a question
   var busy = false, controller = null, live = null;
   var sheet = null; // {kind, id, opener}
 
-  try { localStorage.removeItem("soh-chat"); } catch (e) { } // older versions kept the last chat here
+  // ---- saved chats: the newest first, at most 50, in this window or browser only
+  var CHATS_MAX = 50;
+  function loadChats() {
+    try { var a = JSON.parse(localStorage.getItem("soh-chats") || "[]"); return Array.isArray(a) ? a : []; } catch (e) { return []; }
+  }
+  function saveChats(list) { try { localStorage.setItem("soh-chats", JSON.stringify(list.slice(0, CHATS_MAX))); } catch (e) { } }
+  function newId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+  (function migrate() { // version 0.3.0 kept only the last chat, under soh-chat
+    try {
+      var old = JSON.parse(localStorage.getItem("soh-chat") || "null");
+      if (Array.isArray(old) && old.length) {
+        var first = old.filter(function (m) { return m.role === "user"; })[0];
+        saveChats([{ id: newId(), title: first ? first.content.slice(0, 80) : "Chat", t: Date.now(), messages: old }].concat(loadChats()));
+      }
+      localStorage.removeItem("soh-chat");
+    } catch (e) { }
+  })();
+  function storeChat() {
+    var msgs = chat.filter(function (m) { return m !== live || m.content; }).map(function (m) {
+      return { role: m.role, content: m.content, meta: m.meta, kind: m.kind, tone: m.tone, failed: m.failed };
+    });
+    if (!msgs.some(function (m) { return m.role === "user"; })) return;
+    if (!chatId) chatId = newId();
+    var first = msgs.filter(function (m) { return m.role === "user"; })[0];
+    var entry = { id: chatId, title: first.content.replace(/\s+/g, " ").trim().slice(0, 80) || "Chat", t: Date.now(), messages: msgs.slice(-200) };
+    saveChats([entry].concat(loadChats().filter(function (c) { return c.id !== chatId; }))); // read again: another tab may have saved
+    chatsKey = ""; renderChats();
+  }
+  function openChat(id) {
+    if (busy) return;
+    var c = loadChats().filter(function (x) { return x.id === id; })[0];
+    if (!c) return;
+    chat = c.messages.slice(); chatId = c.id; threadKey = ""; chatsKey = ""; render();
+  }
+  function deleteChat(id) {
+    saveChats(loadChats().filter(function (c) { return c.id !== id; }));
+    if (id === chatId && !busy) { chat = []; chatId = null; threadKey = ""; }
+    chatsKey = ""; render();
+  }
+  function when(t) {
+    var d = new Date(t), now = new Date();
+    if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    var y = new Date(now); y.setDate(now.getDate() - 1);
+    if (d.toDateString() === y.toDateString()) return "Yesterday";
+    return d.toLocaleDateString([], { month: "short", day: "numeric" });
+  }
+  var chatsKey = "";
+  function renderChats() {
+    var list = loadChats();
+    var key = JSON.stringify([chatId, list.map(function (c) { return [c.id, c.t, c.title]; })]);
+    if (key === chatsKey) return;
+    chatsKey = key;
+    var box = $("chats");
+    var kids = [el("div", { class: "cds--side-nav__heading", text: "Chats" })];
+    if (!list.length) kids.push(el("div", { class: "empty-side", text: "Your chats show here." }));
+    list.forEach(function (c) {
+      kids.push(el("div", { class: "chat-row" }, [
+        el("button", { type: "button", class: "cds--side-nav__link chat-row__open", "aria-current": c.id === chatId ? "true" : null,
+          onclick: function () { openChat(c.id); } }, [el("span", { class: "row__text" }, [
+            el("span", { class: "row__title", text: c.title }), el("span", { class: "row__sub", text: when(c.t) })])]),
+        iconButton("close", "Delete chat", { size: "sm", cls: "chat-row__delete", onclick: function () { deleteChat(c.id); } })
+      ]));
+    });
+    box.replaceChildren.apply(box, kids);
+  }
 
   function api(path, body) {
     var opts = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -185,6 +252,7 @@
 
   // ---------------------------------------------------------------- render
   function render() {
+    renderChats();
     if (!status) return;
     renderRoom();
     renderSidebar();
@@ -463,6 +531,7 @@
     chat.push({ role: "user", content: text, arriving: true });
     live = { role: "assistant", content: "", arriving: true };
     chat.push(live);
+    storeChat(); // saved now, so a chat closed mid-answer still shows its question
     busy = true;
     $("field").value = ""; autosize();
     setSendButton();
@@ -494,7 +563,7 @@
         if (live && !live.content && !live.failed && !live.meta) live.failed = "No answer came back. Try again.";
         if (live && live.failed && !live.content) live.content = "";
         busy = false; live = null; controller = null;
-        setSendButton(); threadKey = ""; render();
+        storeChat(); setSendButton(); threadKey = ""; render();
       });
   }
 
@@ -915,7 +984,7 @@
   $("add-device").addEventListener("click", function () { openSheet("devices"); });
   $("open-models").addEventListener("click", function () { openSheet("models"); });
   $("open-map").addEventListener("click", function () { openSheet("devices"); });
-  $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; threadKey = ""; render(); $("field").focus(); });
+  $("new-chat").addEventListener("click", function () { if (busy) return; chat = []; chatId = null; threadKey = ""; chatsKey = ""; render(); $("field").focus(); });
   $("sheet-layer").addEventListener("click", function (e) { if (e.target === this || e.target.closest("[data-close]")) closeSheet(); });
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape") { if (sheet) closeSheet(); else setSide(false); }

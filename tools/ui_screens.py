@@ -176,6 +176,17 @@ def main(out: str) -> int:
                 page.reload()
                 page.wait_for_timeout(1500)
                 result(f"{where} a new launch opens a new chat", page.locator(".msg").count() == 0, "old chat shown", errors)
+                saved = page.locator("#chats .chat-row__open")
+                result(f"{where} the last chat is listed under Chats", saved.count() >= 1 and "What is hope?" in (saved.first.text_content() or ""), str(saved.count()), errors)
+                if w < 720:
+                    page.click("#open-side")
+                    page.wait_for_timeout(400)
+                saved.first.click()
+                page.wait_for_timeout(500)
+                result(f"{where} a saved chat opens again", page.locator(".msg--user").count() >= 1, "no messages", errors)
+                page.screenshot(path=os.path.join(out, f"{where}-2b-saved-chat.png"))
+                page.click("#new-chat")
+                page.wait_for_timeout(300)
                 if w >= 720:
                     page.click("#open-side")
                     page.wait_for_timeout(300)
