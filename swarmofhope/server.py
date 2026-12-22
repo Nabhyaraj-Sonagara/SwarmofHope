@@ -16,7 +16,8 @@
     POST /api/room/create          make a room on this device -> {"code": "K7Q2PM"}   (this device only)
     POST /api/room/join            {"code": "K7Q2PM"} join a room                     (this device only)
     POST /api/room/leave           leave the room, run models alone again             (this device only)
-    GET  /api/room/hello?nonce=N   a room host proves that it knows the room code     (no code needed)
+    POST /api/secure/hello         {"kind": "room" | "group", "x"} two devices prove to each other
+    POST /api/secure/prove         {"sid", "proof"}  that they know the code (secure.py; no code needed)
     GET  /api/room/info            the room's model, for room members                  (room code)
     GET  /join?code=K7Q2PM         a page that asks, then joins that room             (this device only)
     GET  /weights/<model>/<file>   byte ranges of weight files, for workers
@@ -36,8 +37,9 @@ import http.client
 import json
 import mimetypes
 import os
+import secrets
 import select
-import socket
+import ssl
 import sys
 import threading
 import time
@@ -45,7 +47,7 @@ import urllib.parse
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import __version__, hub, rooms, sysinfo
+from . import __version__, hub, rooms, secure, sysinfo
 from .coordinator import Coordinator, QueueFull, render_chat
 
 WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
@@ -105,19 +107,77 @@ class Handler(BaseHTTPRequestHandler):
             self._blocked = True
             return None
         given = self._given_code()
-        if hmac.compare_digest(given, c.code):
+        if room_too and self.path.startswith("/weights/") and self._encrypted() \
+                and hmac.compare_digest(given.encode(), c.weights_code.encode()):
+            return "weights"
+        if hmac.compare_digest(given.encode(), c.code.encode()):
             return "group"
         room = c.room
-        if room_too and room and room["role"] == "host" and hmac.compare_digest(given, room["code"]):
-            return "room"
+        if room_too and room and room["role"] == "host" and hmac.compare_digest(given.encode(), room["code"].encode()):
+            if self._encrypted():
+                return "room"
+            self._plain = True  # an older version sent it for all to read
+            return None
         if given:
             c.throttle.fail(ip)
         return None
 
+    def _encrypted(self) -> bool:
+        return isinstance(self.connection, ssl.SSLSocket)
+
     def _refuse(self, msg: str = "wrong group code") -> None:
+        if getattr(self, "_plain", False):
+            return self._update()
+        self._drain()
         if getattr(self, "_blocked", False):
             return self._error(429, "Too many wrong codes. Wait two minutes.")
         return self._error(401, msg)
+
+    def _drain(self) -> None:
+        """Read the body of a request that is refused. Closing with unread bytes can lose the answer."""
+        self.close_connection = True
+        n = int(self.headers.get("Content-Length") or 0)
+        if 0 < n <= 1 << 16:
+            self.rfile.read(n)
+
+    def _update(self) -> None:
+        self.coord.old_device(self.client_address[0])
+        self._drain()
+        return self._error(426, secure.UPDATE)
+
+    def _secure_post(self, path: str) -> None:
+        """The two steps of the code check (secure.py). Anyone can ask, so wrong proofs are counted."""
+        if not self._encrypted():
+            return self._update()
+        c, ip = self.coord, self.client_address[0]
+        n = int(self.headers.get("Content-Length") or 0)
+        if c.throttle.blocked(ip) or not 0 <= n <= 4096:
+            self._drain()
+            return self._error(429, "Too many wrong codes. Wait two minutes.") if n <= 4096 \
+                else self._error(413, "request too large")
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("bad request")
+            if path == "/api/secure/hello":
+                kind, room = body.get("kind"), c.room
+                if kind == "room" and not (room and room["role"] == "host"):
+                    return self._error(404, "This device does not host a room.")
+                if kind not in ("room", "group"):
+                    raise ValueError("bad request")
+                side = secure.ServerSide(kind, room["code"] if kind == "room" else c.code, body.get("x"),
+                                         self.server.identity.fingerprint)  # type: ignore[attr-defined]
+                return self._json({"sid": self.server.keep(side), "y": side.y,  # type: ignore[attr-defined]
+                                   "id": c.local_host.id, "version": __version__})
+            side = self.server.take(str(body.get("sid", "")))  # type: ignore[attr-defined]
+            proof = side.finish(body.get("proof", "")) if side else None
+        except ValueError as e:
+            return self._error(400, str(e))
+        if proof is None:
+            if side:
+                c.throttle.fail(ip)
+            return self._error(401, secure.WRONG_CODE)
+        return self._json({"proof": proof})
 
     def _send(self, code: int, body: bytes, ctype: str, extra: dict | None = None) -> None:
         self.send_response(code)
@@ -162,11 +222,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._weights(path)
         if path in ("/join", "/pair"):
             return self._room_page(url.query)
-        if path == "/api/room/hello":  # no code: the host proves that it knows the room code
-            answer = self.coord.hello(urllib.parse.parse_qs(url.query).get("nonce", [""])[0])
-            if answer is None:
-                return self._error(404, "This device does not host a room.")
-            return self._send(200, json.dumps(answer).encode(), "application/json", {"Cache-Control": "no-store"})
+        if path == "/api/room/hello":  # version 0.3 asked here, unencrypted
+            return self._update()
         if path == "/api/room/info":
             kind = self._allowed(room_too=True)
             if kind not in ("local", "room"):
@@ -184,7 +241,8 @@ class Handler(BaseHTTPRequestHandler):
             # remember the code in a cookie, then drop it from the address bar
             return self._send(303, b"", "text/plain", {
                 "Location": path or "/",
-                "Set-Cookie": f"soh_code={self.coord.code}; Path=/; Max-Age=31536000; SameSite=Strict; HttpOnly"})
+                "Set-Cookie": f"soh_code={self.coord.code}; Path=/; Max-Age=31536000; SameSite=Strict; HttpOnly"
+                              + ("; Secure" if self._encrypted() else "")})
         if path == "/api/status":
             st = self.coord.status()
             st["join"] = self._join_info()
@@ -194,7 +252,12 @@ class Handler(BaseHTTPRequestHandler):
             st["suggested"] = hub.SUGGESTED
             st["owners"] = hub.OWNERS
             st["version"] = __version__
-            return self._json(st)
+            text, room = json.dumps(st), self.coord.room
+            if room and not st["here"]:
+                # A phone can use the plain link, and others can read that. The room code is what keeps them
+                # out of the encrypted links, so it shows only on this device (also not in links and events).
+                text = text.replace(room["code"], "\\u2022" * 6)
+            return self._send(200, text.encode(), "application/json")
         if path == "/v1/models":
             m = self.coord.model
             data = [{"id": m.id, "object": "model", "owned_by": "swarmofhope"}] if m else []
@@ -253,6 +316,8 @@ class Handler(BaseHTTPRequestHandler):
         return {
             "code": c,
             "links": [f"http://{ip}:{port}/?code={c}" for ip in ips],
+            # The same page, encrypted. The browser warns once: it does not know this device's certificate.
+            "secure_links": [f"https://{ip}:{port}/?code={c}" for ip in ips],
             "worker": f"swarmofhope worker --join {ips[0] if ips else '<this-ip>'}:{port} --code {c}",
             # In a room you host: open this on another device that runs the app, to join the room there.
             "room_link": (f"http://127.0.0.1:{DEFAULT_HTTP_PORT}/join?code={self.coord.room['code']}"
@@ -325,6 +390,10 @@ class Handler(BaseHTTPRequestHandler):
         path = urllib.parse.urlsplit(self.path).path
         if path in ("/join", "/pair") or path.startswith("/api/room/"):
             return self._room_post(path)
+        if path.startswith("/api/secure/"):
+            return self._secure_post(path)
+        if path == "/api/join" and not self._encrypted() and not self._local():
+            return self._update()
         kind = self._allowed(room_too=path in ("/api/join", "/api/chat"))
         if not kind:
             return self._refuse()
@@ -517,19 +586,19 @@ class Handler(BaseHTTPRequestHandler):
         Authorization. The member keeps no text.
         """
         c = self.coord
-        room = c.room
-        url = room.get("host_url") if room else None
-        if not url:
+        to_host = c.host_connection(PROXY_TIMEOUT)
+        if not to_host:
             return self._error(503, "Looking for the room host. Try again in a moment.")
-        u = urllib.parse.urlsplit(url)
+        conn, code = to_host
         data = json.dumps(body).encode()
-        conn = http.client.HTTPConnection(u.hostname, u.port or DEFAULT_HTTP_PORT, timeout=PROXY_TIMEOUT)
         try:
             try:
                 conn.request("POST", "/api/chat", body=data,
-                             headers={"Content-Type": "application/json", "Content-Length": str(len(data)),
-                                      "X-Swarm-Code": room["code"]})
+                             headers={"Content-Type": "application/json", "Content-Length": str(len(data)), **code})
                 resp = conn.getresponse()
+            except secure.WrongCode:  # the host started again with a new certificate: check it first
+                c._drop_host()
+                return self._error(503, "Looking for the room host. Try again in a moment.")
             except (OSError, http.client.HTTPException):
                 return self._error(503, "The room host does not answer. Try again later.")
             ctype = resp.getheader("Content-Type", "application/json")
@@ -582,7 +651,7 @@ def _gone(sock) -> bool:
         readable, _, _ = select.select([sock], [], [], 0)
         if not readable:
             return False
-        return sock.recv(1, socket.MSG_PEEK) == b""
+        return secure.gone(sock)
     except (OSError, ValueError):
         return True
 
@@ -635,10 +704,43 @@ class AppServer(ThreadingHTTPServer):
     # On Windows SO_REUSEADDR lets a second server take a port that is in use, so leave it off there.
     allow_reuse_address = sys.platform != "win32"
 
-    def __init__(self, addr, coord: Coordinator):
+    def __init__(self, addr, coord: Coordinator, identity: secure.Identity | None = None):
         super().__init__(addr, Handler)
         self.coord = coord
-        coord.weights_base = f"http://127.0.0.1:{self.server_address[1]}"
+        self.identity = identity or secure.identity()
+        self._sides: dict[str, secure.ServerSide] = {}  # code checks between their two steps
+        self._sides_lock = threading.Lock()
+        coord.weights_base = f"https://127.0.0.1:{self.server_address[1]}"
+        coord.weights_pin = self.identity.fingerprint
+
+    def finish_request(self, request, client_address):
+        """One port for both: TLS for other devices, plain HTTP for the page on this device and phone links."""
+        try:
+            tls = secure.accept(request, self.identity, wait=60)  # a browser can open a connection early
+        except OSError:
+            return
+        if tls is None:
+            return super().finish_request(request, client_address)
+        with tls:
+            try:
+                super().finish_request(tls, client_address)
+            except (ConnectionError, ssl.SSLError):
+                pass  # the other device went away
+
+    def keep(self, side: secure.ServerSide) -> str:
+        sid, now = secrets.token_hex(16), time.monotonic()
+        with self._sides_lock:
+            for k in [k for k, v in self._sides.items() if now - v.made > 30]:
+                del self._sides[k]
+            while len(self._sides) >= 256:
+                del self._sides[next(iter(self._sides))]
+            self._sides[sid] = side
+        return sid
+
+    def take(self, sid: str) -> secure.ServerSide | None:
+        """Each check can be used once."""
+        with self._sides_lock:
+            return self._sides.pop(sid, None)
 
 
 def serve(coord: Coordinator, host: str = "0.0.0.0", port: int = DEFAULT_HTTP_PORT) -> AppServer:

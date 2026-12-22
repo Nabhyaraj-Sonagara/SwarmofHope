@@ -10,22 +10,20 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import socket
 import sys
 import time
 import uuid
 
 import numpy as np
 
-from . import protocol
+from . import protocol, secure
 
 
 class NodeLink:
     def __init__(self, addr: str):
         self.addr = addr
         host, port = protocol.parse_addr(addr)
-        self.sock = socket.create_connection((host, port), timeout=120)
-        self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.sock, _ = secure.connect(host, port, timeout=120)
         self.info = self.call({"op": "info"})[0]
 
     def call(self, header: dict, array: np.ndarray | None = None) -> tuple[dict, np.ndarray | None]:

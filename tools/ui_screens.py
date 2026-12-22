@@ -56,7 +56,7 @@ def start_member_app():
                        name="Study Desktop", lend_network=False)
     hsrv = serve(host, "127.0.0.1", 0)
     host.start()
-    host_url = f"http://127.0.0.1:{hsrv.server_address[1]}"
+    host_url = f"https://127.0.0.1:{hsrv.server_address[1]}"
     code = host.create_room()
     os.makedirs(os.path.join(tmp, "models"))
     coord = Coordinator(os.path.join(tmp, "models"), code="screens3", discovery=False, device_id="ui-member",

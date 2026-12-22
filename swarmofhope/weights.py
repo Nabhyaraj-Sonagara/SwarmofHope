@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import struct
+import threading
 
 import numpy as np
 
@@ -111,6 +112,9 @@ class WeightStore:
             for tensor_name, info in header.items():
                 self._where[tensor_name] = (path, info, start)
 
+    def close(self) -> None:
+        pass  # files open for each read
+
     def names(self) -> list[str]:
         return list(self._where)
 
@@ -169,16 +173,20 @@ def decode(raw: bytes, dtype: str, shape: list[int], name: str = "") -> np.ndarr
 
 
 class RemoteWeightStore:
-    """Fetch single tensors from a coordinator over HTTP (byte ranges), with a disk cache.
+    """Fetch single tensors from a coordinator over HTTPS (byte ranges), with a disk cache.
 
     A worker uses this, so only the coordinator has to download the whole model.
     """
 
-    def __init__(self, base_url: str, index: dict, cache_dir: str | None = None, token: str = ""):
+    def __init__(self, base_url: str, index: dict, cache_dir: str | None = None, token: str = "",
+                 pin: str = ""):
         self.base_url = base_url.rstrip("/")
         self._index = index
         self.cache_dir = cache_dir
         self.token = token
+        self.pin = pin  # fingerprint of the coordinator's certificate (secure.py)
+        self._conn = None  # one connection for all tensors
+        self._lock = threading.Lock()
         self.fetched_bytes = 0
         if cache_dir:
             os.makedirs(cache_dir, exist_ok=True)
@@ -199,9 +207,45 @@ class RemoteWeightStore:
         safe = name.replace("/", "_")
         return os.path.join(self.cache_dir, f"{safe}.{e['file']}.{e['offset']}.{e['length']}.bin")
 
+    def close(self) -> None:
+        with self._lock:
+            if self._conn is not None:
+                self._conn.close()
+                self._conn = None
+
+    def _fetch(self, path: str, headers: dict) -> bytes:
+        import http.client
+        import urllib.parse
+
+        from . import secure
+
+        if not self.pin:
+            raise IOError("this app does not send weights encrypted. Update Covalent on it.")
+        with self._lock:
+            for attempt in (0, 1):
+                try:
+                    if self._conn is None:
+                        u = urllib.parse.urlsplit(self.base_url)
+                        self._conn = secure.HTTPS(u.hostname, u.port or 8470, timeout=120, pin=self.pin)
+                    self._conn.request("GET", path, headers=headers)
+                    r = self._conn.getresponse()
+                    raw = r.read()
+                    if r.status not in (200, 206):
+                        raise IOError(f"HTTP {r.status} for {path}")
+                    return raw
+                except (http.client.HTTPException, ConnectionError) as e:  # the kept connection closed: once more
+                    self._conn.close()
+                    self._conn = None
+                    if attempt or isinstance(e, secure.WrongCode):
+                        raise IOError(str(e) or type(e).__name__) from e
+                except OSError:
+                    self._conn.close()
+                    self._conn = None
+                    raise
+        raise AssertionError("unreachable")
+
     def get(self, name: str) -> np.ndarray:
         import urllib.parse
-        import urllib.request
 
         e = self._index[name]
         cache = self._cache_path(name)
@@ -210,18 +254,16 @@ class RemoteWeightStore:
             with open(cache, "rb") as f:
                 raw = f.read()
         if raw is None:
-            url = f"{self.base_url}/{urllib.parse.quote(e['file'])}"
-            req = urllib.request.Request(url, headers={
+            raw = self._fetch(f"{urllib.parse.urlsplit(self.base_url).path}/{urllib.parse.quote(e['file'])}", {
                 "Range": f"bytes={e['offset']}-{e['offset'] + e['length'] - 1}",
                 "X-Swarm-Code": self.token,
             })
-            with urllib.request.urlopen(req, timeout=120) as r:
-                raw = r.read()
             if len(raw) != e["length"]:
                 raise IOError(f"{name}: got {len(raw)} bytes, expected {e['length']}")
             self.fetched_bytes += len(raw)
             if cache:
-                tmp = cache + ".part"
+                # Two loads can run at once (a new split while the old one still loads): a file each.
+                tmp = f"{cache}.{os.getpid()}-{threading.get_ident()}.part"
                 with open(tmp, "wb") as f:
                     f.write(raw)
                 os.replace(tmp, cache)
