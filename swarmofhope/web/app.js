@@ -746,21 +746,25 @@
     var j = status.join;
     var kids = [
       el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]),
+      status.here === false ? el("p", { text: "The room code shows only on the computer that hosts the room." }) :
       group([el("h3", { text: "Another device with the app" }),
         el("p", { text: "Open Swarm of Hope on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
+      status.here === false ? null :
       group([el("h3", { text: "A computer with only the worker" }),
         el("p", { text: "Run this command on the computer. It finds this room on the network." }), snippet(j.room_worker || "")]),
       group([el("h3", { text: "Joined" }),
         (r.members || []).length ? el("div", { class: "list" }, r.members.map(function (n) { return el("div", { class: "item" }, [statusShape("online", "Online"), el("span", { class: "item__title", text: n })]); }))
           : el("p", { text: "No device has joined yet." })])
     ];
-    return { label: "Room", title: "How to join room " + r.code, kids: kids };
+    return { label: "Room", title: "How to join room " + r.code, kids: kids.filter(Boolean) };
   }
 
   function connectGroup() {
     var r = status.room, here = status.here !== false;
     var rows = [el("h3", { text: "Connect another device" })];
-    if (r && r.role === "host") {
+    if (r && r.role === "host" && !here) {
+      rows.push(el("p", { text: "The room code shows only on the computer that hosts the room." }));
+    } else if (r && r.role === "host") {
       rows.push(el("p", { text: "On the other device, open Swarm of Hope, click Join a room and type this code:" }));
       rows.push(el("p", { class: "room__code", text: r.code }));
       rows.push(el("p", { text: "On a computer with only the worker, run:" }));
@@ -865,7 +869,12 @@
     var link = (status.join.links || [])[0];
     var kids = [el("p", { text: "Open this link on a phone or tablet on the same Wi-Fi. On a phone, use Add to Home Screen to keep it as an app." })];
     kids.push(link ? snippet(link) : notification("This device has no network address yet.", "warning"));
-    return { title: "Use on a phone", kids: [group(kids)] };
+    var groups = [group(kids)];
+    var safe = (status.join.secure_links || [])[0];
+    if (safe) groups.push(group([el("h3", { text: "On shared Wi-Fi" }),
+      el("p", { text: "The link above is not encrypted, so others on the same Wi-Fi could read the chat. This link is encrypted. The phone warns once that it does not know this device: choose to continue." }),
+      snippet(safe)]));
+    return { title: "Use on a phone", kids: groups };
   }
 
   function devicesSheet() {
@@ -886,7 +895,7 @@
           el("span", { class: "hop__layers", text: layersText(d) + (d.layers[0] === 0 ? " + input" : "") + (d.layers[1] === m.layers ? " + output" : "") })
         ]));
       });
-      split.push(el("p", { text: "Each word goes through these devices in order. Each one runs its part of " + m.name + " and sends the result to the next." }), bar, pipe);
+      split.push(el("p", { text: "Each word goes through these devices in order. Each one runs its part of " + m.name + " and sends the result to the next. What they send is encrypted." }), bar, pipe);
     }
     var seg = el("div", { class: "cds--content-switcher", role: "group", "aria-label": "How to split the model" }, ["spread", "fewest"].map(function (mode) {
       return el("button", { type: "button", class: "cds--content-switcher-btn", "aria-pressed": status.mode === mode ? "true" : "false",

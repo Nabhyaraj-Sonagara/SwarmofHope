@@ -24,14 +24,22 @@ import time
 
 import numpy as np
 
-from . import protocol
+from . import protocol, secure
 from .model import Stage
 
 
 class Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        sock: socket.socket = self.request
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        try:
+            tls = secure.accept(self.request, secure.identity())
+        except OSError:
+            return
+        if tls is not None:  # this tool has no code: encrypted, but nobody checks who asks
+            with tls:
+                self._serve(tls)
+
+    def _serve(self, sock: socket.socket) -> None:
         stage: Stage = self.server.stage  # type: ignore[attr-defined]
         lock: threading.Lock = self.server.lock  # type: ignore[attr-defined]
         while True:

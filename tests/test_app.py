@@ -20,6 +20,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -34,12 +35,15 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from swarmofhope import protocol, rooms, sysinfo  # noqa: E402
+from swarmofhope import protocol, rooms, secure, sysinfo  # noqa: E402
 from swarmofhope.coordinator import Coordinator, split_layers  # noqa: E402
 from swarmofhope.model import Stage  # noqa: E402
 from swarmofhope.server import serve  # noqa: E402
 from swarmofhope.testmodel import make_tiny_model  # noqa: E402
 
+# The devices make their own certificates (tests/test_secure.py checks them), and are on this network: no proxy.
+urllib.request.install_opener(urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl._create_unverified_context())))
 failures = 0
 
 
@@ -112,8 +116,12 @@ def reference(folder: str, coord: Coordinator, messages: list[dict], n: int) -> 
 
 
 class FakeHost(BaseHTTPRequestHandler):
-    """Says that it hosts a room, but it does not know the room code."""
+    """Says that it hosts a room, but it does not know the room code. It talks TLS like a real one."""
     codes: list[str] = []
+
+    def setup(self):
+        self.request = secure.accept(self.request, secure.identity())
+        super().setup()
 
     def log_message(self, *a):
         pass
@@ -121,7 +129,8 @@ class FakeHost(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("X-Swarm-Code"):
             FakeHost.codes.append(self.headers["X-Swarm-Code"])
-        body = json.dumps({"id": "fake", "version": "0.3.0", "proof": "00" * 32}).encode()
+        FakeHost.codes += [v for v in [self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()] if "code" in v]
+        body = json.dumps({"id": "fake", "sid": "1", "y": secure.Exchange("room", "WRONG1").public, "proof": "00" * 32}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -148,7 +157,7 @@ def section_12(models: str) -> None:
     fake = ThreadingHTTPServer(("0.0.0.0", 0), FakeHost)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     hbase, mbase = f"http://127.0.0.1:{sh.server_address[1]}", f"http://127.0.0.1:{sm.server_address[1]}"
-    hlan = f"http://{lan[0]}:{sh.server_address[1]}"
+    hlan = f"https://{lan[0]}:{sh.server_address[1]}"
     held: list = []
     try:
         ch.start(); cm.start()
@@ -162,11 +171,11 @@ def section_12(models: str) -> None:
                   e.code == 503 and "Looking for the room host" in json.loads(e.read())["error"])
 
         # 7. a fake host gets no code
-        ok = cm.check_host(f"http://{lan[0]}:{fake.server_address[1]}")
+        ok = cm.check_host(f"https://{lan[0]}:{fake.server_address[1]}")
         check("a device that cannot prove the room code is not the host, and gets no code",
               not ok and not FakeHost.codes and not cm.room.get("host_url"), FakeHost.codes)
         try:
-            urllib.request.urlopen(f"{mbase.replace('127.0.0.1', lan[0])}/api/room/hello?nonce=ab", timeout=5)
+            post(f"https://{lan[0]}:{sm.server_address[1]}", "/api/secure/hello", {"kind": "room", "x": "2"})
             check("a member does not answer as a host", False)
         except urllib.error.HTTPError as e:
             check("a member does not answer as a host", e.code == 404)
@@ -363,7 +372,7 @@ def main() -> int:
 
         print("\n6. stale epoch")
         live = [d for d in coord.chain if d.kind == "remote"][0]
-        s = socket.create_connection(("127.0.0.1", live.port))
+        s, _ = secure.connect_node("127.0.0.1", live.port, "", "group", 10, need_code=False)
         protocol.send(s, {"op": "forward", "epoch": coord.chain_epoch - 1, "session": "x", "pos": 0}, np.zeros((1, 96), np.float32))
         reply, _ = protocol.recv(s)
         s.close()

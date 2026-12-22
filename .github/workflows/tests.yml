@@ -42,6 +42,8 @@ jobs:
         run: python -m tests.test_download
       - name: Speed with and without guesses (tiny random model, simulated Wi-Fi)
         run: python tools/bench_speculative.py --small --tokens 32 --delays 0,5
+      - name: Encryption between devices (a recorder, a device in the middle, wrong codes, older versions)
+        run: python -m tests.test_secure
       - name: End-to-end test (4 devices, heal, OpenAI API, group code)
         if: runner.os != 'Windows'
         run: python -m tests.test_app
