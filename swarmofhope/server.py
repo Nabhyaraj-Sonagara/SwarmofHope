@@ -210,7 +210,7 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError as e:
             return self._error(400, str(e))
         page = ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-                "<title>Join Room · Swarm of Hope</title>" + _HEAD +
+                "<title>Join Room · Covalent</title>" + _HEAD +
                 "<body class='cds--root locked'><main class=locked__card>"
                 f"<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Join Room {code}?</h1>"
                 "<p>This device will join the room. It lends its memory to the room, and you can chat with "
@@ -624,9 +624,9 @@ _THEME = "<script src=/static/theme.js></script>"
 
 def _locked_page() -> bytes:
     return ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-            "<title>Swarm of Hope</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
-            "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Swarm of Hope</h1>"
-            "<p>This app is private. On the computer that runs Swarm of Hope, open the side panel, "
+            "<title>Covalent</title>" + _HEAD + "<body class='cds--root locked'><main class=locked__card>"
+            "<img src=/static/icons/mark.svg width=32 height=32 alt=''><h1 class=locked__title>Covalent</h1>"
+            "<p>This app is private. On the computer that runs Covalent, open the side panel, "
             "find Use on a phone, and open that link on this device.</p></main>" + _THEME + "</body>").encode()
 
 

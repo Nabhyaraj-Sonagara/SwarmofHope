@@ -1,6 +1,6 @@
 {
-  "name": "Swarm of Hope",
-  "short_name": "Swarm of Hope",
+  "name": "Covalent",
+  "short_name": "Covalent",
   "description": "Run one language model across the devices on your network.",
   "start_url": "/",
   "scope": "/",

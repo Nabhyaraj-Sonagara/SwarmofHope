@@ -1,4 +1,4 @@
-"""Draw the Swarm of Hope mark and write every icon file. Needs Pillow.
+"""Draw the Covalent mark and write every icon file. Needs Pillow.
 
 The mark: the crystal structure of diamond. One cubic unit cell, seen at an angle: 18 carbon
 atoms (the devices of the swarm), each inner atom joined to four neighbours by a bond (the
@@ -178,7 +178,7 @@ def svg(small: bool = True) -> str:
                        f'stroke="{hex_colour(s[3])}" stroke-width="{f(w)}"/>')
     body = "\n    ".join(out)
     return f"""<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32">
-  <title>Swarm of Hope</title>
+  <title>Covalent</title>
   <!-- Written by tools/make_icons.py: a carbon atom bonded to four others, the building block of diamond. -->
   <rect width="32" height="32" fill="{BLUE_HEX}"/>
   <g transform="translate(16 16) scale({f(k)})" stroke-linecap="round">

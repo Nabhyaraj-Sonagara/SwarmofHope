@@ -85,7 +85,7 @@ def download(repo: str, models_dir: str, progress=None) -> str:
         cfg = json.load(r)
     if cfg.get("model_type") not in FAMILIES:
         names = ", ".join(sorted(set(FAMILIES.values())))
-        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. Swarm of Hope runs these families: {names}.")
+        raise ValueError(f"{repo} is a {cfg.get('model_type')!r} model. Covalent runs these families: {names}.")
     if not any(n.endswith(".safetensors") for n in names):
         raise ValueError(f"{repo} has no .safetensors weights")
     mid = model_id(repo)

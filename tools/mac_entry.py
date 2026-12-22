@@ -1,4 +1,4 @@
-"""PyInstaller entry for the Mac app (SwarmofHope.app)."""
+"""PyInstaller entry for the Mac app (Covalent.app)."""
 import sys
 
 from swarmofhope.desktop import main

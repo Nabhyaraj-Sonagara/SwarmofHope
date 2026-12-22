@@ -174,7 +174,7 @@ def main() -> int:
 
     print("6. the app's own name and icon")
     from swarmofhope import APP_NAME
-    check("the display name is Swarm of Hope", APP_NAME == "Swarm of Hope")
+    check("the display name is Covalent", APP_NAME == "Covalent")
     order, starts = [], []
 
     class FakeWebview(types.ModuleType):
@@ -236,7 +236,7 @@ def main() -> int:
     check("js_api() is the clipboard on macOS only", (desktop.js_api() is not None) == (sys.platform == "darwin"))
     if sys.platform == "darwin":
         saved = clip.clipboard_read()
-        text = "Swarm of Hope \u2014 copy test \u2728"
+        text = "Covalent \u2014 copy test \u2728"
         wrote = clip.clipboard_write(text)
         back = clip.clipboard_read()
         clip.clipboard_write(saved)
@@ -264,7 +264,7 @@ def main() -> int:
     check("icon.ico has 16 to 256 px", kind == 1 and sizes == [16, 24, 32, 48, 64, 128, 256], sizes)
     with open(os.path.join(icons, "mark.svg")) as f:
         svg = f.read()
-    check("mark.svg is the diamond mark", "<title>Swarm of Hope</title>" in svg and "diamond" in svg
+    check("mark.svg is the diamond mark", "<title>Covalent</title>" in svg and "diamond" in svg
           and svg.count("<circle") == 5 and svg.count("<line") == 4)
     check("the window icon file exists", os.path.isfile(desktop.window_icon()))
     print("ALL PASS" if not failures else f"{failures} FAILED")
