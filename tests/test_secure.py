@@ -301,7 +301,7 @@ def part_3(tmp: str, models: str) -> None:
             check("the room code is refused unencrypted", ask(http, "/api/room/info", room) == 426)
             check("a join is refused unencrypted", ask(http, "/api/join", host.code, {"port": 7100}) == 426)
             check("the code check is refused unencrypted", ask(http, "/api/secure/hello", "", {"kind": "room", "x": "2"}) == 426)
-            check("the host says which device to update", sum("older Swarm of Hope" in e["text"] for e in host.events) == 1)
+            check("the host says which device to update", sum("older version of Covalent" in e["text"] for e in host.events) == 1)
             wpath = "/weights/tiny-test/model.safetensors"
             check("the weights code opens only the weights, encrypted",
                   (ask(https, wpath, host.weights_code), ask(http, wpath, host.weights_code), ask(https, "/api/room/info", host.weights_code))

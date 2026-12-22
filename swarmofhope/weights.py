@@ -220,7 +220,7 @@ class RemoteWeightStore:
         from . import secure
 
         if not self.pin:
-            raise IOError("this app does not send weights encrypted. Update Swarm of Hope on it.")
+            raise IOError("this app does not send weights encrypted. Update Covalent on it.")
         with self._lock:
             for attempt in (0, 1):
                 try:

@@ -480,7 +480,7 @@ def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.
             except secure.NotEncrypted:
                 if not hint_told:
                     hint_told = True
-                    say(f"the app at {at[0]}:{at[1]} does not talk encrypted. Update Swarm of Hope on that device.")
+                    say(f"the app at {at[0]}:{at[1]} does not talk encrypted. Update Covalent on that device.")
             except Exception:
                 pass
         if not hint_told and host.last_contact == 0 and time.time() - started > 20:

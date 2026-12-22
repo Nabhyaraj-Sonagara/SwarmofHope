@@ -1,4 +1,4 @@
-"""Desktop window for the Swarm of Hope app (the Mac .app, the Start menu and app menu launchers).
+"""Desktop window for the Covalent app (the Mac .app, the Start menu and app menu launchers).
 
 `swarmofhope` (and `swarmofhope app`) starts the coordinator and the web server on this
 device, then shows the app in its own window:
@@ -75,7 +75,7 @@ def saved_port() -> int:
 
 
 def probe(port: int, timeout: float = 2.0) -> dict | None:
-    """The status of a Swarm of Hope app on this device at this port, or None."""
+    """The status of a Covalent app on this device at this port, or None."""
     url = f"http://127.0.0.1:{port}/api/status"
     for _ in range(2):  # one retry: the app may be busy loading a model
         try:
@@ -90,7 +90,7 @@ def probe(port: int, timeout: float = 2.0) -> dict | None:
 
 
 def running_app(ports: list[int] | None = None, timeout: float = 2.0) -> str | None:
-    """The address of the Swarm of Hope app that already runs on this device, or None."""
+    """The address of the Covalent app that already runs on this device, or None."""
     if ports is None:
         ports = [saved_port(), DEFAULT_PORT]
     seen = set()

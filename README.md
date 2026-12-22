@@ -1,12 +1,12 @@
-# Swarm of Hope
+# Covalent
 
-<img src="swarmofhope/web/icons/app-icon-512.png" width="96" height="96" alt="The Swarm of Hope mark: the crystal structure of diamond, atoms locked together by bonds">
+<img src="swarmofhope/web/icons/app-icon-512.png" width="96" height="96" alt="The Covalent mark: the crystal structure of diamond, atoms locked together by bonds">
 
 Run one language model over many small devices on your own network.
 
 Each device holds some of the model's layers. The device that runs the app sends each token through the devices in turn, like a relay. If a device leaves while it answers, the other devices take its layers and the answer continues. No cloud service is used.
 
-The mark is a star (the light) with six devices around it, joined in a ring. The app, the command and the data folders keep the short name `swarmofhope`.
+The name comes from the covalent bond: atoms hold together by sharing electrons, and here devices hold together by sharing memory. The mark is the crystal structure of diamond, which those bonds make. Covalent was called Swarm of Hope before; the command, the Python package, the data folders and this repository keep the short name `swarmofhope`.
 
 This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama, Mistral, Qwen2, Qwen3, Gemma (1, 2 and 3) and Phi-3 models today, with float32 or int8 weights on a CPU, and with bfloat16 or 4-bit weights on the GPU of an Apple silicon Mac. The MoE, 4-bit and batch goals of the brief come later.
 
@@ -14,7 +14,7 @@ This is the working prototype for the design in [concepts_brief.md](concepts_bri
 
 ### macOS: the app
 
-Download `SwarmofHope-<version>-arm64.dmg` from the latest successful run of the [Mac app (.dmg) workflow](https://github.com/Nabhyaraj-Sonagara/SwarmofHope/actions/workflows/macos-dmg.yml) (under Artifacts; you must be signed in to GitHub), or from a release. Open the .dmg and drag **SwarmofHope** to **Applications**. The app shows its name as Swarm of Hope.
+Download `Covalent-<version>-arm64.dmg` from the latest successful run of the [Mac app (.dmg) workflow](https://github.com/Nabhyaraj-Sonagara/SwarmofHope/actions/workflows/macos-dmg.yml) (under Artifacts; you must be signed in to GitHub), or from a release. Open the .dmg and drag **Covalent** to **Applications**. If you have the older **SwarmofHope** app there, delete it: Covalent replaces it and keeps your models.
 
 The app is not notarized. The first time, right-click the app in Applications and pick **Open**, then pick **Open** again. macOS asks if the app can find devices on your local network: pick **Allow**.
 
@@ -26,7 +26,7 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
-The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds Swarm of Hope to the app menu. It does not use sudo. It runs a self test at the end.
+The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds Covalent to the app menu. It does not use sudo. It runs a self test at the end.
 
 - To install a worker only (smaller, no tokenizer):
   `curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | SWARMOFHOPE_ROLE=worker bash`
@@ -38,7 +38,7 @@ The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command 
 irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.ps1 | iex
 ```
 
-The installer adds Swarm of Hope to the Start menu.
+The installer adds Covalent to the Start menu.
 
 ### From source
 
@@ -49,7 +49,7 @@ swarmofhope selftest
 
 ## Use
 
-1. Start the app: open Swarm of Hope from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
+1. Start the app: open Covalent from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
    - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
@@ -95,7 +95,7 @@ Rules:
 - If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
 
 Common blocks:
-- **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started Swarm of Hope from (Terminal or Swarm of Hope). If the firewall is on, allow incoming connections for it.
+- **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started Covalent from (Terminal or Covalent). If the firewall is on, allow incoming connections for it.
 - **Windows:** allow Python through Windows Defender Firewall on private networks.
 - **Wi-Fi with client isolation** (many school, office and hotel networks, and some phone hotspots) blocks devices from seeing each other. Use `--join`, or a home router or hotspot that allows it.
 
@@ -129,7 +129,7 @@ Each token makes one trip through every device, so Wi-Fi time is often the slow 
 
 Each device runs its layers with one of two engines. Devices with different engines can share one model.
 
-- **numpy, on the CPU** (Linux, Windows, Android, Intel Macs): Swarm of Hope's own code, in plain numpy. It runs anywhere, but slowly: it reads every weight as 32 bits for each token.
+- **numpy, on the CPU** (Linux, Windows, Android, Intel Macs): Covalent's own code, in plain numpy. It runs anywhere, but slowly: it reads every weight as 32 bits for each token.
 - **MLX, on the GPU** (Macs with M1 or later): [Apple's MLX](https://github.com/ml-explore/mlx). At full size it keeps the weights as bfloat16 (half the memory of float32). Compact keeps them in 4 bits, as Ollama and LM Studio do: an eighth of the memory, and the fastest answers. The Mac app and the one-command installer include MLX (the installer needs an arm64 Python; it says at the end whether the Mac runs the model on the GPU). With pip, add the `mlx` extra: `pip install ".[desktop,mlx]"`. MLX needs macOS 13 or later; on macOS 12 the Mac runs numpy.
 - The **Devices** dialog shows the engine of each device under **Runs the model on**.
 - `SWARMOFHOPE_ENGINE=numpy` turns MLX off on a Mac. `SWARMOFHOPE_ENGINE=mlx` uses MLX on any device that has the `mlx` package (on Linux, `pip install "mlx[cpu]"`; that is only for tests, it is slower than numpy).
@@ -187,7 +187,7 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 - A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. A room code opens only the room's chat, room info, joins and weights on the host.
 - **Phones and tablets that use the app in a browser** have two links under **Use on a phone**. The first (`http://`) opens with no warning but is **not encrypted**. The second (`https://`) is encrypted; the browser warns once, because it does not know your device's certificate. Use the second on shared Wi-Fi: someone who records the first also gets the group code in it, and can then use the app as that phone can. (The room code never goes to a phone page.) The browser cannot check the room code, so this link stops people who listen, not a device in the middle. The same goes for the OpenAI API from another device: use `https://` (with `curl`, add `-k`).
 - A worker that was started with no code (added by its address) is encrypted but not checked. The app says so. Start it with `--room` or `--code`. The stage 1 tools (`node`, `client`) are the same: encrypted, not checked.
-- Not hidden: that Swarm of Hope runs, device names, addresses and ports (the discovery broadcasts), and how much data goes where.
+- Not hidden: that Covalent runs, device names, addresses and ports (the discovery broadcasts), and how much data goes where.
 
 ## Tests
 

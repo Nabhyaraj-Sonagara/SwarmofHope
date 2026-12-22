@@ -944,7 +944,7 @@ class Coordinator:
         """A device with a version that does not talk encrypted tried to join. Say so, once per address."""
         if ip not in self._old_told and len(self._old_told) < 100:
             self._old_told.add(ip)
-            self.log("warn", f"The device at {ip} runs an older Swarm of Hope that does not encrypt. Update it to join.")
+            self.log("warn", f"The device at {ip} runs an older version of Covalent that does not encrypt. Update it to join.")
 
     def host_room_info(self) -> dict:
         """The host's answer to /api/room/info."""

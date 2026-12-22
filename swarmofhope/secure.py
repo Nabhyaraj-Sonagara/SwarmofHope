@@ -38,12 +38,12 @@ import time
 
 WRONG_CODE = "wrong group code"  # the error text that the coordinator looks for
 NO_CODE = "this device was started with no code, so it cannot prove who it is"
-UPDATE = "This Swarm of Hope is newer and only talks encrypted. Update Swarm of Hope on the other device."
+UPDATE = "This Covalent is newer and only talks encrypted. Update Covalent on the other device."
 HANDSHAKE_S = 10.0
 
 
 class NotEncrypted(ConnectionError):
-    """The other end does not speak TLS: an older version of Swarm of Hope, or something else."""
+    """The other end does not speak TLS: an older version of Covalent, or something else."""
 
 
 class WrongCode(ConnectionError):
@@ -184,7 +184,7 @@ def make_certificate() -> bytes:
     point = b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
     curve = _oid("2a8648ce3d030107")
     ecdsa_sha256 = _der(0x30, _oid("2a8648ce3d040302"))
-    name = _der(0x30, _der(0x31, _der(0x30, _oid("550403"), _der(0x0C, b"Swarm of Hope"))))
+    name = _der(0x30, _der(0x31, _der(0x30, _oid("550403"), _der(0x0C, b"Covalent"))))
     stamp = lambda t: _der(0x17, time.strftime("%y%m%d%H%M%SZ", time.gmtime(t)).encode())
     now = time.time()
     extensions = _der(0xA3, _der(0x30,
@@ -314,7 +314,7 @@ def connect(host: str, port: int, timeout: float, pin: str = "") -> tuple[ssl.SS
         except socket.timeout:
             raise
         except (ssl.SSLError, ConnectionError) as e:
-            raise NotEncrypted(f"no encrypted answer. Is Swarm of Hope up to date there? ({e})") from e
+            raise NotEncrypted(f"no encrypted answer. Is Covalent up to date there? ({e})") from e
     except BaseException:
         sock.close()
         raise

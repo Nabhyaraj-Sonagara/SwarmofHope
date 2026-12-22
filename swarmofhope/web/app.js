@@ -1,4 +1,4 @@
-/* Swarm of Hope web app on IBM Carbon (carbon.css). Plain JavaScript: no build step, no CDN, works offline. */
+/* Covalent web app on IBM Carbon (carbon.css). Plain JavaScript: no build step, no CDN, works offline. */
 (function () {
   "use strict";
 
@@ -275,7 +275,7 @@
     if (!r) {
       kids.push(el("p", { class: "room__text", text: here ?
         "Let other devices help run the model." :
-        "Open Swarm of Hope on the computer itself to start or join a room." }));
+        "Open Covalent on the computer itself to start or join a room." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [
         button("Start a room", { kind: "primary", size: "md", icon: "add", id: "create-room", onclick: createRoom }),
         button("Join a room", { kind: "tertiary", size: "md", icon: "login", id: "join-room", cls: "closes-side", onclick: function () { openSheet("join"); } })
@@ -295,7 +295,7 @@
       kids.push(el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]));
       kids.push(el("span", { class: "cds--status " + (r.host_connected ? "cds--status--online" : "cds--status--warning") }, [el("span", { class: "cds--status__shape" }),
         el("span", { text: r.host_connected ? "Connected to " + (r.host_name || "the host") : "Looking for the host of this room…" })]));
-      if (r.host_old) kids.push(notification("A room host on this network runs an older Swarm of Hope. Update it to chat in this room.", "warning"));
+      if (r.host_old) kids.push(notification("A room host on this network runs an older version of Covalent. Update it to chat in this room.", "warning"));
       kids.push(el("p", { class: "room__text", text: "You can chat with this room's model. Your chats show only on this device." }));
       if (r.connected) kids.push(el("p", { class: "room__text", text: "This device also helps " + (r.lent_to || r.host_name || "the host") + " run the model." }));
       if (here) kids.push(el("div", { class: "room__actions" }, [button("Leave room", { kind: "ghost", size: "md", icon: "logout", onclick: leaveRoom })]));
@@ -354,7 +354,7 @@
 
   function renderTitle() {
     var m = chatModel(), member = isMember(), q = status.queue || {};
-    $("title").textContent = m ? m.name : "Swarm of Hope";
+    $("title").textContent = m ? m.name : "Covalent";
     setLabel("open-models", m ? "Model: " + m.name : member ? "Model: chosen by the room host" : "Choose a model");
     setLabel("open-map", "Devices · " + onlineCount());
     var sub = $("subtitle");
@@ -407,7 +407,7 @@
   }
 
   function aiHead() {
-    return el("div", { class: "msg__head" }, [el("span", { class: "msg__avatar msg__avatar--mark" }, [el("img", { src: "/static/icons/mark.svg", alt: "", width: 24, height: 24 })]), el("span", { text: "Swarm of Hope" }), aiLabel()]);
+    return el("div", { class: "msg__head" }, [el("span", { class: "msg__avatar msg__avatar--mark" }, [el("img", { src: "/static/icons/mark.svg", alt: "", width: 24, height: 24 })]), el("span", { text: "Covalent" }), aiLabel()]);
   }
 
   function message(msg, from, first) {
@@ -453,7 +453,7 @@
     if (isMember()) return memberStart();
     var m = status.model, here = status.here !== false;
     var box = el("div", { class: "empty" });
-    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "Swarm of Hope" }));
+    box.appendChild(el("p", { class: "empty__eyebrow", text: m ? m.name : "Covalent" }));
     box.appendChild(el("h1", { class: "empty__title", text: "Get started" }));
     var downloads = status.downloads || {};
     var running = Object.keys(downloads).filter(function (k) { return downloads[k].state === "downloading"; });
@@ -476,7 +476,7 @@
     var two = others ? [el("p", { text: plural(others, "other device helps", "other devices help") + " run the model." })] :
       [el("p", { text: "Other computers, phones and tablets on your Wi-Fi can help run bigger models." }),
         here ? button("Add a device", { kind: "tertiary", size: "md", icon: "add", id: "start-devices", onclick: function () { openSheet("devices"); } }) :
-          el("p", { text: "Open Swarm of Hope on the computer itself to add devices." })];
+          el("p", { text: "Open Covalent on the computer itself to add devices." })];
 
     var three = [];
     if (!m) three.push(el("p", { text: "Type a question in the box at the bottom, then press Enter." }));
@@ -512,7 +512,7 @@
     box.appendChild(el("h1", { class: "empty__title", text: "Get started" }));
     var one = [el("p", { text: m ? "The room host chose " + m.name + "." :
       r.host_connected ? "Waiting for the room host to choose a model." : "Looking for the room host…" })];
-    if (r.host_old) one.push(notification("A room host on this network runs an older Swarm of Hope. Update it to chat in this room.", "warning"));
+    if (r.host_old) one.push(notification("A room host on this network runs an older version of Covalent. Update it to chat in this room.", "warning"));
     var two = [el("p", { text: "The devices in room " + r.code + " share the work on each answer. Your chats show only on this device." })];
     var three = m ? [el("p", { text: "Type in the box at the bottom, or try one of these:" }),
       el("div", { class: "examples" }, EXAMPLES.map(function (q) { return button(q, { kind: "tertiary", size: "md", cls: "example", onclick: function () { send(q); } }); }))] :
@@ -660,7 +660,7 @@
     var r = fn();
     if (!r) { closeSheet(); return; }
     sheet.fixed = !!r.fixed;
-    $("sheet-label").textContent = r.label || "Swarm of Hope";
+    $("sheet-label").textContent = r.label || "Covalent";
     $("sheet-title").textContent = r.title;
     body.replaceChildren.apply(body, r.kids);
   }
@@ -748,7 +748,7 @@
       el("div", {}, [el("span", { class: "cds--label", text: "Room code" }), el("p", { class: "room__code", text: r.code })]),
       status.here === false ? el("p", { text: "The room code shows only on the computer that hosts the room." }) :
       group([el("h3", { text: "Another device with the app" }),
-        el("p", { text: "Open Swarm of Hope on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
+        el("p", { text: "Open Covalent on it, click Join a room and type the code. Or open this link on that device:" }), snippet(j.room_link || "")]),
       status.here === false ? null :
       group([el("h3", { text: "A computer with only the worker" }),
         el("p", { text: "Run this command on the computer. It finds this room on the network." }), snippet(j.room_worker || "")]),
@@ -765,7 +765,7 @@
     if (r && r.role === "host" && !here) {
       rows.push(el("p", { text: "The room code shows only on the computer that hosts the room." }));
     } else if (r && r.role === "host") {
-      rows.push(el("p", { text: "On the other device, open Swarm of Hope, click Join a room and type this code:" }));
+      rows.push(el("p", { text: "On the other device, open Covalent, click Join a room and type this code:" }));
       rows.push(el("p", { class: "room__code", text: r.code }));
       rows.push(el("p", { text: "On a computer with only the worker, run:" }));
       rows.push(snippet(status.join.room_worker || ""));
@@ -777,7 +777,7 @@
         button("Start a room", { kind: "primary", size: "md", icon: "add", onclick: function () { createRoom(); } }),
         button("Join a room", { kind: "tertiary", size: "md", icon: "login", onclick: function () { openSheet("join"); } })]));
     } else {
-      rows.push(notification("Open Swarm of Hope on the computer itself to start a room.", "info"));
+      rows.push(notification("Open Covalent on the computer itself to start a room.", "info"));
     }
     var input = el("input", { class: "cds--text-input mono", id: "add-address", placeholder: "192.168.1.23:7100", autocomplete: "off", autocapitalize: "off", spellcheck: "false", inputmode: "url" });
     var err = el("p", { class: "cds--form-requirement", hidden: true });
@@ -915,7 +915,7 @@
         return el("div", { class: "item" }, [el("div", { class: "item__text" }, [el("span", { class: "item__sub", text: t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) }), el("span", { class: "item__title", text: e.text })])]);
       }))]));
     }
-    return { label: "Swarm of Hope", title: "Devices", kids: kids };
+    return { label: "Covalent", title: "Devices", kids: kids };
   }
 
   // Guessing ahead (speculative decoding) and the battery-aware split.

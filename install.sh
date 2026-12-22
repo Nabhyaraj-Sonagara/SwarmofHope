@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Swarm of Hope installer for macOS, Linux and Android (Termux).
+# Covalent installer for macOS, Linux and Android (Termux).
 #
 #   curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 #
@@ -19,7 +19,7 @@ DIR="${SWARMOFHOPE_DIR:-$HOME/.swarmofhope}"
 TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}"
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
-die() { printf 'Swarm of Hope install: %s\n' "$*" >&2; exit 1; }
+die() { printf 'Covalent install: %s\n' "$*" >&2; exit 1; }
 
 TERMUX=0
 if [ -n "${PREFIX:-}" ] && [ -d "${PREFIX}/bin" ] && case "$PREFIX" in *com.termux*) true;; *) false;; esac; then
@@ -65,7 +65,7 @@ if [ "$APPLE" = 1 ] && ! py_arm64 "$PY"; then
 fi
 
 # 2. Get the source.
-say "Getting Swarm of Hope ($REF)..."
+say "Getting Covalent ($REF)..."
 mkdir -p "$DIR"
 SRC="$DIR/src"
 TMP="$(mktemp -d)"
@@ -104,9 +104,9 @@ pip_install() {   # pip_install [mlx]: try each of EXTRAS, with the extra given 
 }
 if [ "$APPLE" = 1 ]; then
   pip_install mlx 2>/dev/null || { echo "MLX did not install (it needs macOS 13 or later). Installing without it: the model runs on the CPU."
-                       pip_install ""; } || die "pip could not install Swarm of Hope."
+                       pip_install ""; } || die "pip could not install Covalent."
 else
-  pip_install "" || die "pip could not install Swarm of Hope."
+  pip_install "" || die "pip could not install Covalent."
 fi
 
 # 4. The launcher.
@@ -122,7 +122,7 @@ if [ "$ROLE" != worker ] && [ "$TERMUX" = 0 ] && [ "$(uname -s)" = Linux ]; then
   cat > "$APPS/swarmofhope.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=Swarm of Hope
+Name=Covalent
 Comment=Run one language model across the devices on your network
 Exec="$DIR/venv/bin/swarmofhope"
 Icon=$DIR/icon.png
@@ -140,7 +140,7 @@ else
   "$BIN/swarmofhope" selftest || die "the self test failed"
 fi
 
-say "Swarm of Hope is installed."
+say "Covalent is installed."
 if [ "$APPLE" = 1 ]; then
   "$VPY" -c 'from swarmofhope import mlx_engine as m
 s = m.status()
@@ -152,7 +152,7 @@ if [ "$ROLE" = worker ]; then
   echo "(The app shows this command under Add Device.)"
 else
   echo "Start the app:                 swarmofhope   (it opens in its own window)"
-  [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open Swarm of Hope from your app menu."
+  [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open Covalent from your app menu."
   echo "Get a model (about 1 GB):      swarmofhope download Qwen/Qwen2.5-0.5B-Instruct"
   echo "Lend another device:           run this installer there with SWARMOFHOPE_ROLE=worker"
 fi
