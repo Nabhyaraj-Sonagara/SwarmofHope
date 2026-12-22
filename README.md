@@ -191,6 +191,7 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 swarmofhope selftest            # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, rooms, room chat and its queue
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
+python -m tests.test_chat_prompt # each model keeps its own default system prompt
 python -m tests.test_speculative_balance  # guesses give the same answers, a live move during an answer
 python -m tests.test_int8       # compact (int8) weights: close to float32, a quarter of the memory, picked when only they fit
 python -m tests.test_families   # Llama 3, Mistral, Qwen3, Gemma 1/2/3, Phi-3 vs Transformers (needs torch, transformers)

@@ -253,7 +253,7 @@ class LocalModel:
     tokenizer: object = None
     chat_format: str = "plain"
     stop_ids: set = field(default_factory=set)
-    template: object = None  # ChatTemplate, for chat_format "template"
+    template: object = None  # ChatTemplate, for chat_format "template" and "chatml"
 
     @property
     def total_bytes(self) -> int:
@@ -303,6 +303,9 @@ def load_local_model(folder: str, model_id: str) -> LocalModel:
         vocab = m.tokenizer.get_vocab()
         if "<|im_start|>" in vocab:
             m.chat_format = "chatml"
+            # Many models share ChatML, but each has its own default system prompt ("You are Qwen,
+            # created by Alibaba Cloud..."). Without it, Qwen2.5 can say that it is Claude.
+            m.template = ChatTemplate.load(folder)
             m.stop_ids.add(vocab["<|im_end|>"])
         elif "<|start_header_id|>" in vocab:
             m.chat_format = "llama3"
@@ -370,11 +373,11 @@ class ChatTemplate:
 
 def render_chat(fmt: str, messages: list[dict], template: "ChatTemplate | None" = None) -> str:
     """Turn chat messages into the prompt text the model was trained on."""
-    if fmt == "template" and template is not None:
+    if fmt in ("template", "chatml") and template is not None:
         try:
             return template.render(messages)
         except Exception:
-            pass  # a template that refuses these messages (for example a system message): plain text
+            pass  # a template that refuses these messages (for example a system message): the formats below
     if fmt == "gemma":  # no system role: it goes before the first user message
         out, system = "<bos>", ""
         for m in messages:
