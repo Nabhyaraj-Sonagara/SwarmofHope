@@ -1,13 +1,15 @@
 """Command line.
 
-    swarmofhope                      start the app and open it in its own window
-    swarmofhope app --browser        the same, in the default browser
-    swarmofhope app --no-window      the same, with no window (for servers; Ctrl+C stops it)
-    swarmofhope worker               lend this device to a swarm (phones, laptops, desktops)
-    swarmofhope download Qwen/Qwen2.5-0.5B-Instruct
-    swarmofhope selftest             check this install with a tiny built-in model
-    swarmofhope doctor               check if this device can find others on this network
-    swarmofhope node | client | plan the stage 1 tools (fixed layer ranges, no app)
+    covalent                       start the app and open it in its own window
+    covalent app --browser         the same, in the default browser
+    covalent app --no-window       the same, with no window (for servers; Ctrl+C stops it)
+    covalent worker                lend this device to a swarm (phones, laptops, desktops)
+    covalent download Qwen/Qwen2.5-0.5B-Instruct
+    covalent selftest              check this install with a tiny built-in model
+    covalent doctor                check if this device can find others on this network
+    covalent node | client | plan  the stage 1 tools (fixed layer ranges, no app)
+
+`swarmofhope`, the name before Covalent, is the same command.
 """
 from __future__ import annotations
 

@@ -9,8 +9,8 @@
 #   SWARMOFHOPE_DIR=...       where to install (default ~/.swarmofhope).
 #   SWARMOFHOPE_SRC=...       install from a local checkout instead of GitHub.
 #
-# The installer writes only inside SWARMOFHOPE_DIR and puts one launcher in ~/.local/bin
-# (on Termux: $PREFIX/bin). It does not use sudo and does not change system settings.
+# The installer writes only inside SWARMOFHOPE_DIR and puts the commands covalent and swarmofhope
+# (the same program) in ~/.local/bin (on Termux: $PREFIX/bin). It does not use sudo and does not change system settings.
 set -euo pipefail
 
 REPO="Nabhyaraj-Sonagara/SwarmofHope"
@@ -109,10 +109,21 @@ else
   pip_install "" || die "pip could not install Covalent."
 fi
 
-# 4. The launcher.
+# 4. The commands: covalent, and swarmofhope (the older name).
 if [ "$TERMUX" = 1 ]; then BIN="$PREFIX/bin"; else BIN="$HOME/.local/bin"; fi
 mkdir -p "$BIN"
 ln -sf "$DIR/venv/bin/swarmofhope" "$BIN/swarmofhope"
+CMD=covalent
+# Another program can have the name covalent. Replace only our own link.
+if { [ -e "$BIN/covalent" ] || [ -L "$BIN/covalent" ]; } \
+   && case "$(readlink "$BIN/covalent" 2>/dev/null)" in */venv/bin/covalent) false;; *) true;; esac; then
+  echo "Note: $BIN/covalent is another program, so it stays. Use the command swarmofhope."
+  CMD=swarmofhope
+elif [ -x "$DIR/venv/bin/covalent" ]; then
+  ln -sf "$DIR/venv/bin/covalent" "$BIN/covalent"
+else
+  CMD=swarmofhope   # an older version (SWARMOFHOPE_REF) has no covalent command
+fi
 
 # 5. An entry in the app menu (Linux desktops). On a Mac, the .dmg gives an app for the Dock.
 if [ "$ROLE" != worker ] && [ "$TERMUX" = 0 ] && [ "$(uname -s)" = Linux ]; then
@@ -135,9 +146,9 @@ fi
 # 6. Check the install.
 say "Checking the install..."
 if [ "$ROLE" = worker ]; then
-  "$BIN/swarmofhope" version >/dev/null
+  "$BIN/$CMD" version >/dev/null
 else
-  "$BIN/swarmofhope" selftest || die "the self test failed"
+  "$BIN/$CMD" selftest || die "the self test failed"
 fi
 
 say "Covalent is installed."
@@ -146,13 +157,13 @@ if [ "$APPLE" = 1 ]; then
 s = m.status()
 print("This Mac runs the model on " + ("the GPU (MLX)." if s["engine"] == "mlx" else "the CPU (numpy): " + s["why_not_mlx"]))' || true
 fi
-case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH, or run $BIN/swarmofhope";; esac
+case ":$PATH:" in *":$BIN:"*) ;; *) echo "Add $BIN to your PATH, or run $BIN/$CMD";; esac
 if [ "$ROLE" = worker ]; then
-  echo "Lend this device to a swarm:   swarmofhope worker --join <app-address>:8470 --code <group-code>"
+  echo "Lend this device to a swarm:   $CMD worker --join <app-address>:8470 --code <group-code>"
   echo "(The app shows this command under Add Device.)"
 else
-  echo "Start the app:                 swarmofhope   (it opens in its own window)"
+  echo "Start the app:                 $CMD   (it opens in its own window)"
   [ "$(uname -s)" = Linux ] && [ "$TERMUX" = 0 ] && echo "Or open Covalent from your app menu."
-  echo "Get a model (about 1 GB):      swarmofhope download Qwen/Qwen2.5-0.5B-Instruct"
+  echo "Get a model (about 1 GB):      $CMD download Qwen/Qwen2.5-0.5B-Instruct"
   echo "Lend another device:           run this installer there with SWARMOFHOPE_ROLE=worker"
 fi

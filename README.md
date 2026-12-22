@@ -6,7 +6,7 @@ Run one language model over many small devices on your own network.
 
 Each device holds some of the model's layers. The device that runs the app sends each token through the devices in turn, like a relay. If a device leaves while it answers, the other devices take its layers and the answer continues. No cloud service is used.
 
-The name comes from the covalent bond: atoms hold together by sharing electrons, and here devices hold together by sharing memory. The mark is the crystal structure of diamond, which those bonds make. Covalent was called Swarm of Hope before; the command, the Python package, the data folders and this repository keep the short name `swarmofhope`.
+The name comes from the covalent bond: atoms hold together by sharing electrons, and here devices hold together by sharing memory. The mark is the crystal structure of diamond, which those bonds make. Covalent was called Swarm of Hope before; the Python package, the data folders and this repository keep the short name `swarmofhope`. The command is `covalent`, and `swarmofhope` still works as the same command.
 
 This is the working prototype for the design in [concepts_brief.md](concepts_brief.md). It runs small dense Llama, Mistral, Qwen2, Qwen3, Gemma (1, 2 and 3) and Phi-3 models today, with float32 or int8 weights on a CPU, and with bfloat16 or 4-bit weights on the GPU of an Apple silicon Mac. The MoE, 4-bit and batch goals of the brief come later.
 
@@ -26,7 +26,7 @@ The .dmg is for Apple silicon (M1 and later). On an Intel Mac, use the command b
 curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | bash
 ```
 
-The installer puts everything in `~/.swarmofhope` and one `swarmofhope` command in `~/.local/bin`. On Linux it also adds Covalent to the app menu. It does not use sudo. It runs a self test at the end.
+The installer puts everything in `~/.swarmofhope` and the commands `covalent` and `swarmofhope` (the same program) in `~/.local/bin`. On Linux it also adds Covalent to the app menu. It does not use sudo. It runs a self test at the end.
 
 - To install a worker only (smaller, no tokenizer):
   `curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/install.sh | SWARMOFHOPE_ROLE=worker bash`
@@ -44,7 +44,7 @@ The installer adds Covalent to the Start menu.
 
 ```bash
 pip install ".[desktop,mlx]"    # mlx: the GPU on an Apple silicon Mac. Or ".[app]" with no native window (the app then opens in a browser)
-swarmofhope selftest
+covalent selftest
 ```
 
 ## Uninstall
@@ -67,13 +67,13 @@ Run it on each device that has the app or a worker. It leaves a copy of the sour
 
 ## Use
 
-1. Start the app: open Covalent from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
-   - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
+1. Start the app: open Covalent from the app menu or the Start menu, open the Mac app, or run `covalent`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
+   - `covalent --browser` opens it in the default browser. `covalent --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
    - The app opens to a new chat each time. Past chats (the last 50) are listed under **Chats** at the top of the side panel: click one to open it again. They are kept in that window or browser only.
    - On a wide screen, the menu button (top left) hides or shows the side panel.
-2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: dense models of the Llama (also Llama 3.x and SmolLM2), Mistral, Qwen2, Qwen3, Gemma, Gemma 2, Gemma 3 (text) and Phi-3 (also Phi-3.5 and Phi-4-mini) families, in safetensors. For example SmolLM2-360M-Instruct, Qwen2.5 0.5B to 3B Instruct, Qwen3-0.6B, Llama-3.2-1B-Instruct, gemma-3-1b-it and Phi-3.5-mini-instruct. The chat format comes from the model (Gemma and Phi-3 are built in; others use the chat template in the model's files). Notes: Phi-3.5 and Phi-4-mini use their short-context rotary positions, so a chat is right up to 4096 tokens; mixture-of-experts models (Mixtral, Qwen3-MoE) and the image models of Gemma 3 (4B and up as "gemma3") are not supported yet.
+2. Get a model: click **Choose a model** in the app, or run `covalent download Qwen/Qwen2.5-0.5B-Instruct`. Supported: dense models of the Llama (also Llama 3.x and SmolLM2), Mistral, Qwen2, Qwen3, Gemma, Gemma 2, Gemma 3 (text) and Phi-3 (also Phi-3.5 and Phi-4-mini) families, in safetensors. For example SmolLM2-360M-Instruct, Qwen2.5 0.5B to 3B Instruct, Qwen3-0.6B, Llama-3.2-1B-Instruct, gemma-3-1b-it and Phi-3.5-mini-instruct. The chat format comes from the model (Gemma and Phi-3 are built in; others use the chat template in the model's files). Notes: Phi-3.5 and Phi-4-mini use their short-context rotary positions, so a chat is right up to 4096 tokens; mixture-of-experts models (Mixtral, Qwen3-MoE) and the image models of Gemma 3 (4B and up as "gemma3") are not supported yet.
 3. Ask a question. With no room, the model runs on this device only.
 4. To use the memory of more devices, start a **room** (below). The **Devices** dialog shows how the model is split: which device holds which layers and how long each step takes.
 
@@ -83,12 +83,12 @@ To use the app on a phone or tablet, click **Use on a phone** (at the bottom of 
 
 A room lets other devices on the same network lend their memory to one device, the **room host**. The host downloads the model and splits it over the devices in the room. Each device gets only its own layers from the host. Every device in the room can chat with the room's model.
 
-1. **Create a room** on the host: `swarmofhope app --new-room`, or the API `POST /api/room/create`. You get a 6-character code, for example `K7Q2PM` (no 0, O, 1 or I).
+1. **Create a room** on the host: `covalent app --new-room`, or the API `POST /api/room/create`. You get a 6-character code, for example `K7Q2PM` (no 0, O, 1 or I).
 2. **Join the room** on each other device, with that code:
-   - another computer that runs the app: `swarmofhope app --room K7Q2PM`, or open `http://127.0.0.1:8470/join?code=K7Q2PM` on that device and press **Join room**, or the API `POST /api/room/join {"code": "K7Q2PM"}`;
-   - a computer or Android phone (Termux) with no app: `swarmofhope worker --room K7Q2PM`.
+   - another computer that runs the app: `covalent app --room K7Q2PM`, or open `http://127.0.0.1:8470/join?code=K7Q2PM` on that device and press **Join room**, or the API `POST /api/room/join {"code": "K7Q2PM"}`;
+   - a computer or Android phone (Termux) with no app: `covalent worker --room K7Q2PM`.
 3. In a few seconds the host lists the device, and the next answer uses it.
-4. **Leave the room**: `swarmofhope app --leave-room` or `POST /api/room/leave`. The device then runs models alone again.
+4. **Leave the room**: `covalent app --leave-room` or `POST /api/room/leave`. The device then runs models alone again.
 
 Chat in a room:
 - Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
@@ -109,8 +109,8 @@ Rules:
 - Discovery uses **IPv4 UDP broadcast on port 47474** (to 255.255.255.255 and to x.y.z.255 of each LAN address). There is no IPv6 or mDNS discovery yet.
 - A room host says "room host here" every 2 seconds. Members and workers with the room code that hear it join over HTTPS (port 8470).
 - Members and workers say "worker here" every 2 seconds. The host connects to them on TCP port 7100 (an app uses the next free port up to 7119). The host lists only devices that have its room code.
-- Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
-- If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
+- Run `covalent doctor` on each device to see what it can find and what blocks it.
+- If discovery does not work, join by address: `covalent worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
 
 Common blocks:
 - **macOS:** System Settings > Privacy & Security > Local Network must allow the app you started Covalent from (Terminal or Covalent). If the firewall is on, allow incoming connections for it.
@@ -210,7 +210,7 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 ## Tests
 
 ```bash
-swarmofhope selftest            # 2 devices give the same answer as 1 device
+covalent selftest               # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, rooms, room chat and its queue
 python -m tests.test_secure     # encryption: what a recorder on the network sees, a device in the middle, wrong codes, older versions
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
@@ -221,7 +221,7 @@ python -m tests.test_families   # Llama 3, Mistral, Qwen3, Gemma 1/2/3, Phi-3 vs
 python -m tests.test_mlx        # the MLX engine: same tokens as numpy, 4-bit, a swarm of MLX and numpy devices
 python tools/bench_speculative.py         # tokens per second with and without guesses (random weights, simulated Wi-Fi)
 python -m tests.test_reference  # stage 1: same logits as Hugging Face Transformers (needs torch and transformers)
-swarmofhope doctor              # can this device find others on this network?
+covalent doctor                 # can this device find others on this network?
 python tools/ui_screens.py out  # screenshots at desktop, tablet and phone sizes (needs playwright and Chrome)
 ```
 

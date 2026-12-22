@@ -31,7 +31,7 @@ if ($Role -eq "worker") {
   if ($LASTEXITCODE -ne 0) { & $vpy -m pip install -q "$src[app]" }
 }
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-& (Join-Path $Dir "venv\Scripts\swarmofhope.exe") selftest
+& (Join-Path $Dir "venv\Scripts\covalent.exe") selftest
 if ($LASTEXITCODE -ne 0) { throw "the self test failed" }
 
 if ($Role -ne "worker") {
@@ -48,7 +48,7 @@ if ($Role -ne "worker") {
   $sc.IconLocation = $icon
   $sc.Description = "Run one language model across the devices on your network"
   $sc.Save()
-  Write-Host "Covalent is installed. Open it from the Start menu, or run:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe')"
+  Write-Host "Covalent is installed. Open it from the Start menu, or run:  $(Join-Path $Dir 'venv\Scripts\covalent.exe')"
 } else {
-  Write-Host "Covalent is installed. Start the worker with:  $(Join-Path $Dir 'venv\Scripts\swarmofhope.exe') worker"
+  Write-Host "Covalent is installed. Start the worker with:  $(Join-Path $Dir 'venv\Scripts\covalent.exe') worker"
 }
