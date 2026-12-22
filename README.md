@@ -47,6 +47,24 @@ pip install ".[desktop,mlx]"    # mlx: the GPU on an Apple silicon Mac. Or ".[ap
 swarmofhope selftest
 ```
 
+## Uninstall
+
+One line removes the app, every model it downloaded, the chats and the settings. It asks nothing, and it cannot be undone.
+
+macOS (also the .dmg app), Linux and Android (Termux):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/uninstall.sh | bash
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Nabhyaraj-Sonagara/SwarmofHope/main/uninstall.ps1 | iex
+```
+
+Run it on each device that has the app or a worker. It leaves a copy of the source that you cloned yourself, a models folder that you set with `SWARMOFHOPE_MODELS`, and chats in a normal browser (clear that browser's site data).
+
 ## Use
 
 1. Start the app: open Covalent from the app menu or the Start menu, open the Mac app, or run `swarmofhope`. It opens in its own window. The start list on the first screen shows the three steps: get a model, add your other devices (optional), ask a question.
