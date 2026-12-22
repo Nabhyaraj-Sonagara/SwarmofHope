@@ -53,7 +53,7 @@ swarmofhope selftest
    - `swarmofhope --browser` opens it in the default browser. `swarmofhope --no-window` opens nothing (for a server; Ctrl+C stops it).
    - Open it again while it runs, and you get a second window on the same app.
    - On Linux, the native window needs GTK or Qt for pywebview. Without them, the app opens in Chrome, Chromium or Edge as an app window, or else in the default browser. In a browser, the app stops a minute after you close its last page.
-   - The app opens to a new chat each time. Chats are not saved.
+   - The app opens to a new chat each time. Past chats (the last 50) are listed under **Chats** at the top of the side panel: click one to open it again. They are kept in that window or browser only.
    - On a wide screen, the menu button (top left) hides or shows the side panel.
 2. Get a model: click **Choose a model** in the app, or run `swarmofhope download Qwen/Qwen2.5-0.5B-Instruct`. Supported: dense models of the Llama (also Llama 3.x and SmolLM2), Mistral, Qwen2, Qwen3, Gemma, Gemma 2, Gemma 3 (text) and Phi-3 (also Phi-3.5 and Phi-4-mini) families, in safetensors. For example SmolLM2-360M-Instruct, Qwen2.5 0.5B to 3B Instruct, Qwen3-0.6B, Llama-3.2-1B-Instruct, gemma-3-1b-it and Phi-3.5-mini-instruct. The chat format comes from the model (Gemma and Phi-3 are built in; others use the chat template in the model's files). Notes: Phi-3.5 and Phi-4-mini use their short-context rotary positions, so a chat is right up to 4096 tokens; mixture-of-experts models (Mixtral, Qwen3-MoE) and the image models of Gemma 3 (4B and up as "gemma3") are not supported yet.
 3. Ask a question. With no room, the model runs on this device only.
@@ -75,7 +75,7 @@ A room lets other devices on the same network lend their memory to one device, t
 Chat in a room:
 - Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
 - The host answers one question at a time. Questions from the host, its phones and the members wait in one queue, in the order they arrive at the host. A waiting question shows how many questions are before it. At most 20 questions can wait.
-- Each chat shows only on the device that asked, and only until that app or page closes. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
+- Each chat shows only on the device that asked: it is kept in that app window or browser. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
 - A member sends the room code only to a host that first proves that it knows the code (`GET /api/room/hello`: a challenge with an HMAC of a slow PBKDF2 key).
 - The host and the members need version 0.3.0 or later.
 

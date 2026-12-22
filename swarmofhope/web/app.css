@@ -33,6 +33,16 @@ body { overflow: hidden; }
 .devices .cds--side-nav__link[aria-current="true"]::before { content: none; }
 .devices .cds--side-nav__link[aria-current="true"]:hover { background: var(--cds-layer-hover-01); }
 .side .cds--btn--full { padding-left: var(--cds-spacing-06); padding-right: var(--cds-spacing-06); }
+/* saved chats, at the top of the side panel */
+.chats { flex: none; max-height: 40vh; overflow-y: auto; border-bottom: 1px solid var(--cds-border-subtle-00); padding-bottom: var(--cds-spacing-05); }
+.chats .cds--side-nav__heading { position: sticky; top: 0; z-index: 1; background: var(--cds-layer-01); }
+.chat-row { position: relative; display: flex; align-items: center; }
+.chat-row .cds--side-nav__link { min-height: 48px; padding-right: 48px; }
+.chat-row .row__title { color: var(--cds-text-secondary); }
+.chat-row .cds--side-nav__link[aria-current="true"] .row__title { color: var(--cds-text-primary); }
+.chat-row__delete { position: absolute; right: var(--cds-spacing-04); opacity: 0; }
+.chat-row:hover .chat-row__delete, .chat-row__delete:focus-visible { opacity: 1; }
+@media (hover: none) { .chat-row__delete { opacity: 1; } }
 .side__foot { margin-top: auto; padding: var(--cds-spacing-05) 0; border-top: 1px solid var(--cds-border-subtle-00); }
 /* a wide screen can hide the side panel with the menu button */
 @media (min-width: 720px) {
