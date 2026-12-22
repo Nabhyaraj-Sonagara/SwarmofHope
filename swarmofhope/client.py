@@ -129,10 +129,11 @@ def load_tokenizer(folder: str):
     return Tokenizer.from_file(os.path.join(folder, "tokenizer.json"))
 
 
-def chat_prompt(user: str, system: str = "You are a helpful assistant.") -> str:
-    # Qwen2.5 chat format
-    return (f"<|im_start|>system\n{system}<|im_end|>\n"
-            f"<|im_start|>user\n{user}<|im_end|>\n<|im_start|>assistant\n")
+def chat_prompt(user: str, folder: str) -> str:
+    """One user message as a ChatML prompt, with the model's own chat template when it has one."""
+    from .coordinator import ChatTemplate, render_chat
+
+    return render_chat("chatml", [{"role": "user", "content": user}], ChatTemplate.load(folder))
 
 
 def main() -> None:
@@ -141,7 +142,7 @@ def main() -> None:
     ap.add_argument("--tokenizer", help="folder with tokenizer.json")
     ap.add_argument("--prompt", help="text prompt (needs --tokenizer)")
     ap.add_argument("--ids", help="comma-separated token ids, instead of --prompt")
-    ap.add_argument("--chat", action="store_true", help="wrap the prompt in the Qwen chat format")
+    ap.add_argument("--chat", action="store_true", help="wrap the prompt in the model's ChatML chat format (Qwen and others)")
     ap.add_argument("--max-new", type=int, default=64)
     ap.add_argument("--temperature", type=float, default=0.0)
     ap.add_argument("--seed", type=int)
@@ -154,7 +155,7 @@ def main() -> None:
     if args.ids:
         ids = [int(v) for v in args.ids.split(",")]
     elif args.prompt and tok:
-        text = chat_prompt(args.prompt) if args.chat else args.prompt
+        text = chat_prompt(args.prompt, args.tokenizer) if args.chat else args.prompt
         ids = tok.encode(text, add_special_tokens=False).ids
     else:
         ap.error("give --ids, or --prompt with --tokenizer")
