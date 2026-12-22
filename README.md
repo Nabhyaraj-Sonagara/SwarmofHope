@@ -76,8 +76,8 @@ Chat in a room:
 - Each member has its own chat with the room's model. The member's app sends each question to the host, and the host sends the answer back only to that member. The host chooses the model.
 - The host answers one question at a time. Questions from the host, its phones and the members wait in one queue, in the order they arrive at the host. A waiting question shows how many questions are before it. At most 20 questions can wait.
 - Each chat shows only on the device that asked: it is kept in that app window or browser. The host keeps no question or answer text. But the devices in the room compute each answer, so a device that holds layers could read the token ids of a question. Use rooms only with people you trust.
-- A member sends the room code only to a host that first proves that it knows the code (`GET /api/room/hello`: a challenge with an HMAC of a slow PBKDF2 key).
-- The host and the members need version 0.3.0 or later.
+- Everything between the devices of a room is encrypted, and each device first proves that it knows the room code (see [Security](#security)).
+- Every device in the room needs version 0.4.0 or later. Older versions do not encrypt, so they cannot join; the app says which device to update.
 
 Rules:
 - Only the host splits a model over other devices. A member lends its device to the host, if lending is on.
@@ -89,7 +89,7 @@ Rules:
 ### How devices find each other
 
 - Discovery uses **IPv4 UDP broadcast on port 47474** (to 255.255.255.255 and to x.y.z.255 of each LAN address). There is no IPv6 or mDNS discovery yet.
-- A room host says "room host here" every 2 seconds. Members and workers with the room code that hear it join over HTTP (port 8470).
+- A room host says "room host here" every 2 seconds. Members and workers with the room code that hear it join over HTTPS (port 8470).
 - Members and workers say "worker here" every 2 seconds. The host connects to them on TCP port 7100 (an app uses the next free port up to 7119). The host lists only devices that have its room code.
 - Run `swarmofhope doctor` on each device to see what it can find and what blocks it.
 - If discovery does not work, join by address: `swarmofhope worker --join <host-address>:8470 --code <group code>`. The link under **Use on a phone** in the app has the address and the group code (after `?code=`).
@@ -103,7 +103,7 @@ Common blocks:
 
 - The app downloads models from Hugging Face (`https://huggingface.co/<repo>`): the config, the tokenizer and the `.safetensors` weight files only. Set `HF_TOKEN` for gated models.
 - The app keeps them in its data folder: `~/Library/Application Support/SwarmofHope/models` on macOS, `~/.local/share/swarmofhope/models` on Linux, `%LOCALAPPDATA%\SwarmofHope\models` on Windows (or `$SWARMOFHOPE_HOME/models`).
-- Workers do not go to Hugging Face. Each worker downloads only its own layers from the app over HTTP (with the group code), and keeps them in a cache in its data folder.
+- Workers do not go to Hugging Face. Each worker downloads only its own layers from the app over HTTPS, and keeps them in a cache in its data folder.
 
 ### Which device does what
 
@@ -182,14 +182,19 @@ It follows the system light and dark settings (Carbon white and g100 themes) and
 - Devices other than this one need the group code. The group link sets it once as a cookie.
 - The app refuses requests from other web sites (Origin check) and allows no inline script (Content Security Policy).
 - Only a page on the same device can create, join or leave a room. The app checks the Host header too, so a web site cannot use DNS rebinding to reach it.
-- A room code opens only the room's chat, room info, joins and weights on the host. A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. This stops guessing, but it is not strong security: use rooms only on a network you trust.
-- Traffic between devices is plain HTTP and is not encrypted yet, also the questions and answers that a member sends through the host. Use it only on a network you trust.
+- **Traffic between devices is encrypted** (TLS 1.2 or 1.3): questions, answers, the numbers that go from layer to layer, and the weights. Other people on the same Wi-Fi cannot read it.
+- **The room code proves who is at the other end.** Each device makes its own certificate. When two devices connect, they check that both know the room code, with a password-authenticated key exchange (SPEKE, the idea behind CPace) that is tied to the certificate. So a device in the middle cannot pass itself off as the host or a worker, and nobody can work out the code from recorded traffic. The details are at the top of `swarmofhope/secure.py`. This is our own code for a known method, and no outside expert has reviewed it.
+- A room code is short (about 1 billion codes). After 10 wrong codes in a minute, a device refuses that address for 2 minutes. A room code opens only the room's chat, room info, joins and weights on the host.
+- **Phones and tablets that use the app in a browser** have two links under **Use on a phone**. The first (`http://`) opens with no warning but is **not encrypted**. The second (`https://`) is encrypted; the browser warns once, because it does not know your device's certificate. Use the second on shared Wi-Fi: someone who records the first also gets the group code in it, and can then use the app as that phone can. (The room code never goes to a phone page.) The browser cannot check the room code, so this link stops people who listen, not a device in the middle. The same goes for the OpenAI API from another device: use `https://` (with `curl`, add `-k`).
+- A worker that was started with no code (added by its address) is encrypted but not checked. The app says so. Start it with `--room` or `--code`. The stage 1 tools (`node`, `client`) are the same: encrypted, not checked.
+- Not hidden: that Swarm of Hope runs, device names, addresses and ports (the discovery broadcasts), and how much data goes where.
 
 ## Tests
 
 ```bash
 swarmofhope selftest            # 2 devices give the same answer as 1 device
 python -m tests.test_app        # 4 devices, weights over HTTP, a device killed mid-answer, OpenAI API, group code, rooms, room chat and its queue
+python -m tests.test_secure     # encryption: what a recorder on the network sees, a device in the middle, wrong codes, older versions
 python -m tests.test_desktop     # the desktop launcher: window choice, one app per device, the app's name and icon
 python -m tests.test_chat_prompt # each model keeps its own default system prompt
 python -m tests.test_speculative_balance  # guesses give the same answers, a live move during an answer

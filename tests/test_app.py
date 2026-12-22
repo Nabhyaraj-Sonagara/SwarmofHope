@@ -20,6 +20,7 @@ import json
 import os
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -34,12 +35,15 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-from swarmofhope import protocol, rooms, sysinfo  # noqa: E402
+from swarmofhope import protocol, rooms, secure, sysinfo  # noqa: E402
 from swarmofhope.coordinator import Coordinator, split_layers  # noqa: E402
 from swarmofhope.model import Stage  # noqa: E402
 from swarmofhope.server import serve  # noqa: E402
 from swarmofhope.testmodel import make_tiny_model  # noqa: E402
 
+# The devices make their own certificates (tests/test_secure.py checks them), and are on this network: no proxy.
+urllib.request.install_opener(urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=ssl._create_unverified_context())))
 failures = 0
 
 
@@ -59,7 +63,8 @@ def free_port() -> int:
 def start_worker(home: str, port: int, name: str, extra: list[str] = (), host: str = "127.0.0.1") -> subprocess.Popen:
     env = dict(os.environ, SWARMOFHOPE_HOME=os.path.join(home, name), PYTHONPATH=ROOT)
     return subprocess.Popen([sys.executable, "-m", "swarmofhope", "worker", "--host", host, "--port", str(port),
-                             "--name", name, *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                             "--name", name, *extra], env=env, stdout=subprocess.DEVNULL,
+                            stderr=open(os.path.join(home, name + ".err"), "w"))
 
 
 def wait_online(coord: Coordinator, n: int, timeout: float = 20) -> bool:
@@ -112,8 +117,12 @@ def reference(folder: str, coord: Coordinator, messages: list[dict], n: int) -> 
 
 
 class FakeHost(BaseHTTPRequestHandler):
-    """Says that it hosts a room, but it does not know the room code."""
+    """Says that it hosts a room, but it does not know the room code. It talks TLS like a real one."""
     codes: list[str] = []
+
+    def setup(self):
+        self.request = secure.accept(self.request, secure.identity())
+        super().setup()
 
     def log_message(self, *a):
         pass
@@ -121,7 +130,8 @@ class FakeHost(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("X-Swarm-Code"):
             FakeHost.codes.append(self.headers["X-Swarm-Code"])
-        body = json.dumps({"id": "fake", "version": "0.3.0", "proof": "00" * 32}).encode()
+        FakeHost.codes += [v for v in [self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()] if "code" in v]
+        body = json.dumps({"id": "fake", "sid": "1", "y": secure.Exchange("room", "WRONG1").public, "proof": "00" * 32}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -148,7 +158,7 @@ def section_12(models: str) -> None:
     fake = ThreadingHTTPServer(("0.0.0.0", 0), FakeHost)
     threading.Thread(target=fake.serve_forever, daemon=True).start()
     hbase, mbase = f"http://127.0.0.1:{sh.server_address[1]}", f"http://127.0.0.1:{sm.server_address[1]}"
-    hlan = f"http://{lan[0]}:{sh.server_address[1]}"
+    hlan = f"https://{lan[0]}:{sh.server_address[1]}"
     held: list = []
     try:
         ch.start(); cm.start()
@@ -162,11 +172,11 @@ def section_12(models: str) -> None:
                   e.code == 503 and "Looking for the room host" in json.loads(e.read())["error"])
 
         # 7. a fake host gets no code
-        ok = cm.check_host(f"http://{lan[0]}:{fake.server_address[1]}")
+        ok = cm.check_host(f"https://{lan[0]}:{fake.server_address[1]}")
         check("a device that cannot prove the room code is not the host, and gets no code",
               not ok and not FakeHost.codes and not cm.room.get("host_url"), FakeHost.codes)
         try:
-            urllib.request.urlopen(f"{mbase.replace('127.0.0.1', lan[0])}/api/room/hello?nonce=ab", timeout=5)
+            post(f"https://{lan[0]}:{sm.server_address[1]}", "/api/secure/hello", {"kind": "room", "x": "2"})
             check("a member does not answer as a host", False)
         except urllib.error.HTTPError as e:
             check("a member does not answer as a host", e.code == 404)
@@ -354,16 +364,39 @@ def main() -> int:
                 vproc.send_signal(signal.SIGKILL)
 
         long_ref = reference(folder, coord, msgs, 40)
-        done, events = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0}, on_token=kill_at)
+        try:
+            done, events = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0}, on_token=kill_at)
+        except RuntimeError:  # say what happened on every device
+            print(f"  killed {victim.name}; ports {ports}; exit codes {[p.poll() for p in procs]}")
+            print("  events:", *[e["text"] for e in coord.events[-12:]], sep="\n    ")
+            for i in range(len(ports)):
+                with open(os.path.join(tmp, f"worker-{i + 1}.err")) as f:
+                    print(f"  worker-{i + 1} said: {f.read()[-3000:]!r}", flush=True)
+            raise
         heals = [e for e in events if e["type"] == "heal"]
         check("the swarm noticed and healed", len(heals) >= 1, heals[0]["device"] if heals else "no heal")
         check("the answer continued on 3 devices", len(done["devices"]) == 3, ", ".join(done["devices"]))
         check("the healed answer equals one device", done["text"] == long_ref)
         check("the failed device shows as offline", victim.state == "offline")
 
+        # one more device dies before the model is split again: the app does not know it yet
+        port = free_port()
+        extra = start_worker(tmp, port, "worker-extra")
+        procs.append(extra)
+        time.sleep(1.0)
+        late = coord.add_remote("127.0.0.1", port, "address")
+        check("another worker comes online", wait_online(coord, 4))
+        coord._invalidate("test")
+        extra.kill()
+        extra.wait()
+        late.state = "online"
+        done, _ = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0})
+        check("a device that dies before it gets its layers does not stop the answer",
+              done["text"] == long_ref and "worker-extra" not in done["devices"], ", ".join(done["devices"]))
+
         print("\n6. stale epoch")
         live = [d for d in coord.chain if d.kind == "remote"][0]
-        s = socket.create_connection(("127.0.0.1", live.port))
+        s, _ = secure.connect_node("127.0.0.1", live.port, "", "group", 10, need_code=False)
         protocol.send(s, {"op": "forward", "epoch": coord.chain_epoch - 1, "session": "x", "pos": 0}, np.zeros((1, 96), np.float32))
         reply, _ = protocol.recv(s)
         s.close()

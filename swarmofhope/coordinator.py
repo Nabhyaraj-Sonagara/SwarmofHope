@@ -19,7 +19,7 @@ The coordinator also holds layers itself (it is a device too).
 
 In a room, the host runs every question of the room, one at a time, in the order that
 they arrive (Queue). A member sends its questions to the host that proved it knows the
-room code (check_host).
+room code (check_host). Traffic between devices is encrypted (secure.py).
 """
 from __future__ import annotations
 
@@ -29,12 +29,13 @@ import secrets
 import socket
 import threading
 import time
+import urllib.parse
 import uuid
 from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import __version__, balance, discovery, protocol, rooms, sysinfo
+from . import __version__, balance, discovery, protocol, rooms, secure, sysinfo
 from .model import FAMILIES, Config, Stage
 from .mlx_engine import make_stage
 from .plan import layer_bytes_from_store
@@ -131,33 +132,47 @@ class LinkError(Exception):
 
 # ---------------------------------------------------------------------------- links
 class RemoteLink:
-    """One TCP connection to a worker. Thread-safe (one request at a time)."""
+    """One encrypted TCP connection to a worker. Thread-safe (one request at a time).
 
-    def __init__(self, host: str, port: int, code: str, timeout: float = 15.0):
+    The worker must prove that it knows the code. need_code=False (a device that a person added by its
+    address) also takes a worker that was started with no code: checked is False then.
+    """
+
+    def __init__(self, host: str, port: int, code: str, timeout: float = 15.0, kind: str = "group",
+                 need_code: bool = False):
         self.host, self.port, self.code, self.timeout = host, port, code, timeout
+        self.kind, self.need_code = kind, need_code
+        self.checked: bool | None = None  # None: not connected yet
         self.sock: socket.socket | None = None
         self.lock = threading.Lock()
 
     def _connect(self) -> socket.socket:
-        s = socket.create_connection((self.host, self.port), timeout=self.timeout)
-        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        # after one good proof, never go back to an unchecked link
+        s, self.checked = secure.connect_node(self.host, self.port, self.code, self.kind, self.timeout,
+                                              self.need_code or bool(self.checked))
         return s
 
     def call(self, header: dict, array: np.ndarray | None = None, timeout: float | None = None):
         with self.lock:
             for attempt in (0, 1):
+                sent = False
                 try:
                     if self.sock is None:
                         self.sock = self._connect()
+                    sent = True
                     self.sock.settimeout(timeout or self.timeout)
-                    protocol.send(self.sock, dict(header, code=self.code), array)
+                    protocol.send(self.sock, header, array)
                     reply, out = protocol.recv(self.sock)
                     break
                 except (OSError, ConnectionError, ValueError) as e:
                     self.close_locked()
-                    # retry once only for requests that are safe to send again
-                    if attempt == 1 or header.get("op") not in ("ping", "info", "reset"):
+                    if isinstance(e, (secure.WrongCode, secure.Unverified, secure.NotEncrypted)):
                         raise LinkError(f"{self.host}:{self.port}: {e}") from e
+                    # retry once, on a new connection, only for requests that are safe to send again (an
+                    # assign with the same epoch gives the same layers), or when nothing was sent yet
+                    if attempt == 1 or (sent and header.get("op") not in ("ping", "info", "reset", "assign")):
+                        raise LinkError(f"{self.host}:{self.port}: {header.get('op')}"
+                                        f"{'' if sent else ' (connecting)'}: {e}") from e
         if not reply.get("ok"):
             raise LinkError(f"{self.host}:{self.port}: {reply.get('error')}")
         return reply, out
@@ -234,6 +249,7 @@ class Device:
             "owner": i.get("owner", ""), "owner_name": i.get("owner_name", ""),
             "power": i.get("power"), "factor": balance.power_factor(i.get("power")),
             "power_why": balance.why(i.get("power")),
+            "checked": True if self.kind == "local" else getattr(self.ctrl, "checked", None),
         }
 
 
@@ -499,6 +515,9 @@ class Coordinator:
         self.disc = {"listening": False, "error": "", "send_error": "", "heard": 0, "last_heard": None}
         self._ignore: dict[str, float] = {}  # devices of other rooms, by id, until this time
         self.throttle = rooms.Throttle()
+        self.weights_code = secrets.token_hex(16)  # opens only the weights; goes to a device with its layers
+        self.weights_pin = ""  # the fingerprint of this app's certificate, set by the HTTP server
+        self._old_told: set[str] = set()
         self._old_host_at = 0.0  # when a host of an older version last answered
         # Speculative decoding: mode auto = a draft model if one fits, else prompt lookup.
         self.spec = {"mode": "auto", "k": 4, "draft": ""}
@@ -521,6 +540,12 @@ class Coordinator:
     def link_code(self) -> str:
         """The code this app sends to other devices: the room code in a room, else the group code."""
         return self.room["code"] if self.room else self.code
+
+    def _links(self, host: str, port: int, source: str) -> tuple[RemoteLink, RemoteLink]:
+        """The links to a worker, for control and for data."""
+        code, kind = self.link_code, "room" if self.room else "group"
+        need = source != "address"  # only a person who typed an address can take a worker with no code
+        return (RemoteLink(host, port, code, 4, kind, need), RemoteLink(host, port, code, 30, kind, need))
 
     @property
     def role(self) -> str:
@@ -600,11 +625,10 @@ class Coordinator:
                         d.ctrl.close()
                         d.data.close()
                         d.host, d.port = host, port
-                        d.ctrl = RemoteLink(host, port, self.link_code, timeout=4)
-                        d.data = RemoteLink(host, port, self.link_code, timeout=30)
+                        d.ctrl, d.data = self._links(host, port, d.source)
                     return d
             d = Device(dev_id or f"{host}:{port}", name or host, host, port, "remote", source,
-                       RemoteLink(host, port, self.link_code, timeout=4), RemoteLink(host, port, self.link_code, timeout=30))
+                       *self._links(host, port, source))
             self.devices[d.id] = d
         self._spawn(lambda: self._probe(d))
         return d
@@ -613,7 +637,7 @@ class Coordinator:
         try:
             info, _ = d.ctrl.call({"op": "info"})
         except LinkError as e:
-            wrong = "wrong group code" in str(e)
+            wrong = secure.WRONG_CODE in str(e) or secure.NO_CODE in str(e)
             if wrong and d.source == "network":  # a device in another room: not ours, do not list it
                 with self.lock:
                     if self.devices.get(d.id) is d:
@@ -643,6 +667,9 @@ class Coordinator:
             d.state, d.last_seen = "online", time.time()
         if first:
             self.log("join", f"{d.name} joined the swarm.")
+            if getattr(d.ctrl, "checked", None) is False:
+                self.log("warn", f"The link to {d.name} is encrypted, but {d.name} was started with no code, so this "
+                                 "device cannot check who answers there. Start its worker with --code or --room.")
             if d.enabled:
                 self._invalidate(f"{d.name} joined")  # the next answer uses it too
 
@@ -771,7 +798,6 @@ class Coordinator:
             self._apps_joined.clear()
         self._save_room()
         if role == "host":
-            threading.Thread(target=rooms.room_key, args=(code, self.local_host.id), daemon=True).start()
             self.log("room", f"Room {code} is open. Other devices on this network can join it with this code.")
         else:
             self.log("room", f"Looking for room {code} on this network…")
@@ -835,78 +861,74 @@ class Coordinator:
         return info
 
     # ---- the room host, seen from a member ----------------------------------------------
-    def hello(self, nonce: str) -> dict | None:
-        """The host's answer to /api/room/hello: a proof that it knows the room code."""
-        room = self.room
-        if not room or room["role"] != "host":
-            return None
-        nonce = str(nonce)[:128]
-        return {"id": self.local_host.id, "version": __version__,
-                "proof": rooms.proof(room["code"], self.local_host.id, nonce)}
-
     def check_host(self, url: str) -> bool:
-        """Is the app at url the host of this device's room? It must prove that it knows the code.
+        """Is the app at url (https://address:port) the host of this device's room? It must prove that it
+        knows the code. From then on this device talks only to that app, by its certificate (host_pin).
 
-        Only a checked host gets the room code from this device (for lending, room info and chat).
+        Only a checked host gets anything from this device (for lending, room info and chat).
         """
-        import urllib.error
-        import urllib.request
-
         room = self.room
         if not room or room["role"] != "member":
             return False
         url = url.rstrip("/")
-        nonce = secrets.token_hex(16)
+        u = urllib.parse.urlsplit(url)
         try:
-            with urllib.request.urlopen(f"{url}/api/room/hello?nonce={nonce}", timeout=4) as r:
-                data = json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code == 401 and str(e.headers.get("Server", "")).startswith("SwarmofHope/0."):
-                self._old_host_at = time.time()  # an older app: it does not know /api/room/hello
+            pin, data = secure.check_app(u.hostname, u.port or 8470, room["code"], "room")
+        except secure.NotEncrypted:
+            self._old_host_at = time.time()  # an older app: it does not talk encrypted
             return False
-        except Exception:
-            return False
-        if not isinstance(data, dict) or not rooms.proof_ok(room["code"], str(data.get("id", "")), nonce,
-                                                            data.get("proof")):
+        except (OSError, ValueError):
             return False
         with self.lock:
             if self.room is not room:
                 return False
-            new = room.get("host_url") != url
-            room["host_url"], room["host_id"] = url, str(data["id"])
+            new = (room.get("host_url"), room.get("host_pin")) != (url, pin)
+            room["host_url"], room["host_pin"], room["host_id"] = url, pin, str(data.get("id", ""))
         if new:
             self._host_info()
         return True
 
+    def host_connection(self, timeout: float = 4.0) -> "tuple[secure.HTTPS, dict] | None":
+        """An encrypted connection to the checked host, and the header with the room code for it."""
+        with self.lock:
+            room = self.room
+            if not room or room["role"] != "member" or not room.get("host_url"):
+                return None
+            u = urllib.parse.urlsplit(room["host_url"])
+            return (secure.HTTPS(u.hostname, u.port or 8470, timeout, room["host_pin"]),
+                    {"X-Swarm-Code": room["code"]})
+
     def _drop_host(self) -> None:
         with self.lock:
             if self.room:
-                for k in ("host_url", "host_id", "host_model", "info_at"):
+                for k in ("host_url", "host_pin", "host_id", "host_model", "info_at"):
                     self.room.pop(k, None)
             self._apps_joined.clear()
 
     def _host_info(self) -> None:
         """Ask the checked host for the room's model."""
-        import urllib.error
-        import urllib.request
-
         room = self.room
-        url = room.get("host_url") if room and room["role"] == "member" else None
-        if not url:
+        url = room.get("host_url") if room else None
+        to_host = self.host_connection()
+        if not to_host:
             return
+        conn, headers = to_host
         try:
-            req = urllib.request.Request(f"{url}/api/room/info", headers={"X-Swarm-Code": room["code"]})
-            with urllib.request.urlopen(req, timeout=4) as r:
-                data = json.loads(r.read())
-        except urllib.error.HTTPError as e:
-            if e.code in (401, 404):  # the code changed, or it is not a host now
-                self._drop_host()
+            status, data = conn.ask("GET", "/api/room/info", None, headers)
+        except secure.WrongCode:  # another certificate: check it again before it gets the code
+            self._drop_host()
             return
         except Exception:
             return
+        finally:
+            conn.close()
+        if status in (401, 404):  # the code changed, or it is not a host now
+            self._drop_host()
+        if status != 200:
+            return
         with self.lock:
             if self.room is room and room.get("host_url") == url:
-                m = data.get("model") if isinstance(data, dict) else None
+                m = data.get("model")
                 room["host_model"] = {"id": str(m.get("id", "")), "name": str(m.get("name", ""))[:80]} \
                     if isinstance(m, dict) else None
                 if data.get("host_name"):
@@ -917,6 +939,12 @@ class Coordinator:
         while not self._stop.is_set():
             self._host_info()
             self._stop.wait(HOST_INFO_S)
+
+    def old_device(self, ip: str) -> None:
+        """A device with a version that does not talk encrypted tried to join. Say so, once per address."""
+        if ip not in self._old_told and len(self._old_told) < 100:
+            self._old_told.add(ip)
+            self.log("warn", f"The device at {ip} runs an older Swarm of Hope that does not encrypt. Update it to join.")
 
     def host_room_info(self) -> dict:
         """The host's answer to /api/room/info."""
@@ -931,12 +959,10 @@ class Coordinator:
         if time.time() - self._apps_joined.get(key, 0) < 10:
             return
         self._apps_joined[key] = time.time()
-        import urllib.request
-
         room = self.room
         if not room or room["role"] != "member":
             return
-        url = f"http://{ip}:{int(msg.get('http_port', 8470))}"
+        url = f"https://{ip}:{int(msg.get('http_port', 8470))}"
         if not self.check_host(url):
             return  # a host of another room, or a device that does not know the code
         if key not in self._apps_told:
@@ -948,12 +974,15 @@ class Coordinator:
             return  # lending is off: this device only chats
         body = {"app": "swarmofhope", "v": 1, "kind": "worker", "id": self.local_host.id, "name": self.local_host.name,
                 "port": self.worker_port, "platform": sysinfo.platform_label()}
+        to_host = self.host_connection()
+        if not to_host:
+            return
         try:
-            req = urllib.request.Request(f"{url}/api/join", data=json.dumps(body).encode(),
-                                         headers={"Content-Type": "application/json", "X-Swarm-Code": room["code"]})
-            urllib.request.urlopen(req, timeout=4).read()
+            to_host[0].ask("POST", "/api/join", body, to_host[1])
         except Exception:
             pass
+        finally:
+            to_host[0].close()
 
     def _beacon_loop(self) -> None:
         """Say "app here" on the network, so workers can print it and join over HTTP."""
@@ -1119,6 +1148,13 @@ class Coordinator:
                         d.state = "offline"
                     self.log("info", f"{d.name} is in use by another app now. Planning again without it.")
                     return self.ensure_ready(on_event, timeout, _tries - 1)
+                if d.kind == "remote" and _tries > 1:
+                    try:
+                        d.ctrl.call({"op": "ping"}, timeout=5)
+                    except LinkError:  # it left too: the devices that are left can still hold the model
+                        d.state, d.latency_ms, d.error = "offline", None, str(err)
+                        self.log("leave", f"{d.name} is offline. Planning again without it.")
+                        return self.ensure_ready(on_event, timeout, _tries - 1)
                 self._fail_plan(f"{d.name} could not take layers {s}-{e - 1}: {err}")
         names = ", ".join(f"{d.name} {s}-{e - 1}" for d, s, e, _ in plan)
         kept = " The weights are kept as int8 to fit." if plan.weights == "int8" else ""
@@ -1163,6 +1199,7 @@ class Coordinator:
         else:
             h["index"] = {k: v for k, v in index.items() if _tensor_needed(k, s, e, m.cfg, "lm_head.weight" in index)}
             h["weights_url"] = self.weights_url_for(d)
+            h["weights_code"], h["weights_pin"] = self.weights_code, self.weights_pin
         return h
 
     # ---- live re-split (battery, charger, load, heat) ---------------------------
@@ -1399,7 +1436,7 @@ class Coordinator:
         self.log("warn", why)
         raise RuntimeError(why)
 
-    weights_base = ""  # set by the HTTP server: http://<this device>:<port>
+    weights_base = ""  # set by the HTTP server: https://<this device>:<port>
 
     def weights_url_for(self, d: Device) -> str:
         """The address a worker uses to fetch weights: this device's address on the worker's network."""
@@ -1411,7 +1448,7 @@ class Coordinator:
         except OSError:
             pass
         port = self.weights_base.rsplit(":", 1)[-1]
-        return f"http://{host}:{port}/weights/{self.model.id}"
+        return f"https://{host}:{port}/weights/{self.model.id}"
 
     # ---- generation ---------------------------------------------------------------
     def generate(self, ids: list[int], max_new: int = 256, temperature: float = 0.7, top_k: int = 40,

@@ -12,10 +12,14 @@ Every assignment has an epoch number from the coordinator. Requests with
 an older epoch are refused, so a device that drops off and comes back
 cannot mix old work into a new answer.
 
+Every connection is encrypted, and starts with a proof of the room code or group code (secure.py):
+    {"op": "hello", "x"}                    -> {"y"}, or {"no_code": true} when this worker has no code
+    {"op": "prove", "proof"}                -> {"proof"}
+
 Requests (see protocol.py for the wire format):
     {"op": "info"} {"op": "ping"}
     {"op": "assign", "epoch", "model", "start", "end", "config", "generation_config", "index", "weights_url",
-     "weights": "float32" | "int8"}
+     "weights_code", "weights_pin", "weights": "float32" | "int8"}
     {"op": "release"}
     {"op": "forward", "epoch", "session", "pos", "top_k"?, "all_logits"?} + array
     {"op": "reset", "epoch", "session"}
@@ -34,18 +38,16 @@ from __future__ import annotations
 
 import argparse
 import hmac
-import json
 import os
 import socket
 import socketserver
 import threading
 import time
-import urllib.error
-import urllib.request
+import urllib.parse
 
 import numpy as np
 
-from . import discovery, protocol, rooms, sysinfo
+from . import discovery, protocol, rooms, secure, sysinfo
 from .discovery import DISCOVERY_PORT
 from . import mlx_engine
 from .model import Config, Stage
@@ -77,6 +79,7 @@ class StageHost:
         self.name = name
         self.models_dir = models_dir
         self.code = code
+        self.code_kind = "room"  # "group" when code is the group code of an app (worker --code)
         self.max_mem = max_mem
         self.stage: Stage | None = None
         self.model = ""
@@ -165,7 +168,8 @@ class StageHost:
         if local and os.path.exists(os.path.join(local, "config.json")):
             return WeightStore(local)
         cache = os.path.join(sysinfo.data_dir(), "cache", h["model"].replace("/", "--"))
-        return RemoteWeightStore(h["weights_url"], h["index"], cache_dir=cache, token=h.get("code", ""))
+        return RemoteWeightStore(h["weights_url"], h["index"], cache_dir=cache, token=h.get("weights_code", ""),
+                                 pin=h.get("weights_pin", ""))
 
     def _load(self, h: dict, token: int) -> None:
         try:
@@ -179,6 +183,7 @@ class StageHost:
 
             stage = mlx_engine.make_stage(None, int(h["start"]), int(h["end"]), store=store, cfg=cfg, progress=tick,
                                           weights=_weights(h))
+            store.close()
             with self.lock:
                 if token != self._load_token:
                     return  # a newer assignment replaced this one
@@ -215,6 +220,8 @@ class StageHost:
                     end == cfg.num_layers and not base.is_last) or (start == 0 and not base.is_first)
                 store = self._store(h) if need_store else None
                 stage = mlx_engine.make_stage(None, start, end, store=store, cfg=cfg, reuse=base, weights=_weights(h))
+                if store is not None:
+                    store.close()
                 with self.lock:
                     if token == self._next_token:
                         self.next_stage, self.next_state = stage, "ready"
@@ -336,10 +343,24 @@ _THROTTLE = rooms.Throttle()  # wrong codes per address, so a short room code ca
 
 class _Handler(socketserver.BaseRequestHandler):
     def handle(self) -> None:
-        sock: socket.socket = self.request
-        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        if _THROTTLE.blocked(self.client_address[0]):
+            return
+        try:
+            tls = secure.accept(self.request, self.server.identity)  # type: ignore[attr-defined]
+            if tls is None:  # an app of an older version: it reads this error and shows it
+                protocol.send(self.request, {"ok": False, "error": secure.UPDATE})
+                return
+        except OSError:
+            return
+        with tls:
+            self._serve(tls)
+
+    def _serve(self, sock: socket.socket) -> None:
         host: StageHost = self.server.host  # type: ignore[attr-defined]
         ip = self.client_address[0]
+        side: secure.ServerSide | None = None
+        proved = ""  # the code that the other end proved on this connection
         while True:
             if _THROTTLE.blocked(ip):
                 return
@@ -347,12 +368,29 @@ class _Handler(socketserver.BaseRequestHandler):
                 h, array = protocol.recv(sock)
             except (ConnectionError, OSError, ValueError):
                 return
+            if h.get("op") in ("hello", "prove"):
+                try:
+                    if h["op"] == "hello":
+                        code = host.code
+                        side = secure.ServerSide(host.code_kind, code, h.get("x"), self.server.identity.fingerprint) \
+                            if code else None
+                        protocol.send(sock, {"ok": True, "y": side.y} if side else {"ok": True, "no_code": True})
+                        continue
+                    proof, tried, side = side.finish(h.get("proof", "")) if side else None, side, None  # one try each
+                    if proof is None:
+                        _THROTTLE.fail(ip)
+                        protocol.send(sock, {"ok": False, "error": secure.WRONG_CODE})
+                        return
+                    proved = tried.code
+                    protocol.send(sock, {"ok": True, "proof": proof})
+                    continue
+                except (OSError, ValueError):
+                    return
+            h["code"] = proved  # never a code from the message: only a proof counts
             try:
                 reply, out = host.handle(h, array)
             except Exception as e:  # report the error and keep serving
                 reply, out = {"ok": False, "error": f"{type(e).__name__}: {e}"}, None
-            if reply.get("error") == "wrong group code":
-                _THROTTLE.fail(ip)
             try:
                 protocol.send(sock, reply, out)
             except OSError:
@@ -363,9 +401,10 @@ class WorkerServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, host: StageHost):
+    def __init__(self, addr, host: StageHost, identity: secure.Identity | None = None):
         super().__init__(addr, _Handler)
         self.host = host
+        self.identity = identity or secure.identity()
 
 
 def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.Event, interval: float = 2.0,
@@ -378,7 +417,8 @@ def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.
     say = (lambda *_: None) if quiet else (lambda t: print(f"[worker] {t}", flush=True))
     sock = discovery.sender()
     apps: dict[str, tuple[str, int]] = {}
-    joined: dict[str, float] = {}
+    joined: dict[tuple, float] = {}
+    pins: dict[tuple, str] = {}  # the certificates of the apps that proved the code
     send_error_told = hint_told = False
     started = time.time()
 
@@ -414,21 +454,33 @@ def announce_loop(host: StageHost, port: int, join: str | None, stop: threading.
             say(f"cannot send broadcasts ({err}). {discovery.hint()}")
         targets = []
         if join:
-            targets.append(join if join.startswith("http") else f"http://{join}")
+            u = urllib.parse.urlsplit(join if "://" in join else f"//{join}")
+            targets.append((u.hostname or "", u.port or 8470))
         elif host.code:
-            targets += [f"http://{ip}:{p}" for ip, p in apps.values()]
-        for url in targets:
-            if time.time() - joined.get(url, 0) < 5:
+            targets += list(apps.values())
+        for at in targets:
+            if time.time() - joined.get(at, 0) < 5:
                 continue
-            joined[url] = time.time()
+            joined[at] = time.time()
             try:
-                req = urllib.request.Request(url.rstrip("/") + "/api/join", data=json.dumps(msg).encode(),
-                                             headers={"Content-Type": "application/json", "X-Swarm-Code": host.code})
-                urllib.request.urlopen(req, timeout=4).read()
-            except urllib.error.HTTPError as e:
-                if e.code in (401, 429) and join and not hint_told:
+                if at not in pins:  # the app must prove that it knows the code before it gets anything
+                    pins[at], _ = secure.check_app(*at, host.code, host.code_kind)
+                conn = secure.HTTPS(*at, timeout=4, pin=pins[at])
+                try:
+                    status, _ = conn.ask("POST", "/api/join", msg, {"X-Swarm-Code": host.code})
+                finally:
+                    conn.close()
+                if status in (401, 429):
+                    raise secure.WrongCode(f"HTTP {status}")
+            except secure.WrongCode:
+                pins.pop(at, None)  # also when the app started again with a new certificate
+                if join and not hint_told:
                     hint_told = True
-                    say(f"{url} refused the join: the room code or group code is wrong or missing.")
+                    say(f"{at[0]}:{at[1]} refused the join: the room code or group code is wrong or missing.")
+            except secure.NotEncrypted:
+                if not hint_told:
+                    hint_told = True
+                    say(f"the app at {at[0]}:{at[1]} does not talk encrypted. Update Swarm of Hope on that device.")
             except Exception:
                 pass
         if not hint_told and host.last_contact == 0 and time.time() - started > 20:
@@ -465,6 +517,7 @@ def main(argv: list[str] | None = None) -> None:
         except ValueError as e:
             ap.error(str(e))
     host = StageHost(args.name, args.models, args.code, int(args.max_mem * 2**30))
+    host.code_kind = "room" if args.room else "group"
     if args.pretend_battery is not None:
         host.power_override = {"battery": max(0, min(100, args.pretend_battery)), "charging": False}
     server = WorkerServer((args.host, args.port), host)
