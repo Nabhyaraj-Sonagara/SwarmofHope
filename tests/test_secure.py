@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import select
 import shutil
 import socket
 import ssl
@@ -77,33 +78,34 @@ class Middle:
             threading.Thread(target=self._link, args=(a,), daemon=True).start()
 
     def _link(self, a) -> None:
+        """Copy both ways in one thread: two threads must not read and write one TLS connection at a time."""
+        b = None
         try:
             if self.identity:
                 a = secure.accept(a, self.identity)
                 b, _ = secure.connect("127.0.0.1", self.to, 10)
             else:
                 b = socket.create_connection(("127.0.0.1", self.to))
-            b.settimeout(None)
-        except OSError:
-            return
-        for x, y in ((a, b), (b, a)):
-            threading.Thread(target=self._pump, args=(x, y), daemon=True).start()
-
-    def _pump(self, x, y) -> None:
-        try:
             while True:
-                data = x.recv(65536)
-                if not data:
-                    break
-                self.seen += data
-                y.sendall(data)
-        except OSError:
+                ready = [s for s in (a, b) if isinstance(s, ssl.SSLSocket) and s.pending()] or select.select([a, b], [], [])[0]
+                for s in ready:
+                    s.settimeout(0)
+                    try:
+                        data = s.recv(65536)
+                    except (ssl.SSLWantReadError, BlockingIOError):
+                        continue  # part of a record, or a TLS message with no data (a session ticket)
+                    finally:
+                        s.settimeout(10)
+                    if not data:
+                        return
+                    self.seen += data
+                    (b if s is a else a).sendall(data)
+        except (OSError, ValueError):
             pass
-        for s in (x, y):
-            try:
-                socket.socket.shutdown(s, socket.SHUT_RDWR)
-            except OSError:
-                pass
+        finally:
+            for s in (a, b):
+                if s is not None:
+                    s.close()
 
     def close(self) -> None:
         self.srv.close()
