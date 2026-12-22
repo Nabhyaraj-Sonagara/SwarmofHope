@@ -27,6 +27,8 @@ jobs:
         run: swarmofhope selftest
       - name: Chat prompts (each model keeps its own default system prompt)
         run: python -m tests.test_chat_prompt
+      - name: Uninstall (the app and its models go, nothing else does)
+        run: python -m tests.test_uninstall
       - name: Desktop launcher (window choice, one app per device)
         run: python -m tests.test_desktop
       - name: Guessing ahead and the battery-aware split (same answers, a live move)
