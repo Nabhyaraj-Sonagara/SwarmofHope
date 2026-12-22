@@ -63,7 +63,8 @@ def free_port() -> int:
 def start_worker(home: str, port: int, name: str, extra: list[str] = (), host: str = "127.0.0.1") -> subprocess.Popen:
     env = dict(os.environ, SWARMOFHOPE_HOME=os.path.join(home, name), PYTHONPATH=ROOT)
     return subprocess.Popen([sys.executable, "-m", "swarmofhope", "worker", "--host", host, "--port", str(port),
-                             "--name", name, *extra], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                             "--name", name, *extra], env=env, stdout=subprocess.DEVNULL,
+                            stderr=open(os.path.join(home, name + ".err"), "w"))
 
 
 def wait_online(coord: Coordinator, n: int, timeout: float = 20) -> bool:
@@ -363,12 +364,35 @@ def main() -> int:
                 vproc.send_signal(signal.SIGKILL)
 
         long_ref = reference(folder, coord, msgs, 40)
-        done, events = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0}, on_token=kill_at)
+        try:
+            done, events = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0}, on_token=kill_at)
+        except RuntimeError:  # say what happened on every device
+            print(f"  killed {victim.name}; ports {ports}; exit codes {[p.poll() for p in procs]}")
+            print("  events:", *[e["text"] for e in coord.events[-12:]], sep="\n    ")
+            for i in range(len(ports)):
+                with open(os.path.join(tmp, f"worker-{i + 1}.err")) as f:
+                    print(f"  worker-{i + 1} said: {f.read()[-3000:]!r}", flush=True)
+            raise
         heals = [e for e in events if e["type"] == "heal"]
         check("the swarm noticed and healed", len(heals) >= 1, heals[0]["device"] if heals else "no heal")
         check("the answer continued on 3 devices", len(done["devices"]) == 3, ", ".join(done["devices"]))
         check("the healed answer equals one device", done["text"] == long_ref)
         check("the failed device shows as offline", victim.state == "offline")
+
+        # one more device dies before the model is split again: the app does not know it yet
+        port = free_port()
+        extra = start_worker(tmp, port, "worker-extra")
+        procs.append(extra)
+        time.sleep(1.0)
+        late = coord.add_remote("127.0.0.1", port, "address")
+        check("another worker comes online", wait_online(coord, 4))
+        coord._invalidate("test")
+        extra.kill()
+        extra.wait()
+        late.state = "online"
+        done, _ = stream_chat(base, {"messages": msgs, "max_tokens": 40, "temperature": 0})
+        check("a device that dies before it gets its layers does not stop the answer",
+              done["text"] == long_ref and "worker-extra" not in done["devices"], ", ".join(done["devices"]))
 
         print("\n6. stale epoch")
         live = [d for d in coord.chain if d.kind == "remote"][0]

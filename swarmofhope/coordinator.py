@@ -155,9 +155,11 @@ class RemoteLink:
     def call(self, header: dict, array: np.ndarray | None = None, timeout: float | None = None):
         with self.lock:
             for attempt in (0, 1):
+                sent = False
                 try:
                     if self.sock is None:
                         self.sock = self._connect()
+                    sent = True
                     self.sock.settimeout(timeout or self.timeout)
                     protocol.send(self.sock, header, array)
                     reply, out = protocol.recv(self.sock)
@@ -166,9 +168,11 @@ class RemoteLink:
                     self.close_locked()
                     if isinstance(e, (secure.WrongCode, secure.Unverified, secure.NotEncrypted)):
                         raise LinkError(f"{self.host}:{self.port}: {e}") from e
-                    # retry once only for requests that are safe to send again
-                    if attempt == 1 or header.get("op") not in ("ping", "info", "reset"):
-                        raise LinkError(f"{self.host}:{self.port}: {e}") from e
+                    # retry once, on a new connection, only for requests that are safe to send again (an
+                    # assign with the same epoch gives the same layers), or when nothing was sent yet
+                    if attempt == 1 or (sent and header.get("op") not in ("ping", "info", "reset", "assign")):
+                        raise LinkError(f"{self.host}:{self.port}: {header.get('op')}"
+                                        f"{'' if sent else ' (connecting)'}: {e}") from e
         if not reply.get("ok"):
             raise LinkError(f"{self.host}:{self.port}: {reply.get('error')}")
         return reply, out
@@ -1144,6 +1148,13 @@ class Coordinator:
                         d.state = "offline"
                     self.log("info", f"{d.name} is in use by another app now. Planning again without it.")
                     return self.ensure_ready(on_event, timeout, _tries - 1)
+                if d.kind == "remote" and _tries > 1:
+                    try:
+                        d.ctrl.call({"op": "ping"}, timeout=5)
+                    except LinkError:  # it left too: the devices that are left can still hold the model
+                        d.state, d.latency_ms, d.error = "offline", None, str(err)
+                        self.log("leave", f"{d.name} is offline. Planning again without it.")
+                        return self.ensure_ready(on_event, timeout, _tries - 1)
                 self._fail_plan(f"{d.name} could not take layers {s}-{e - 1}: {err}")
         names = ", ".join(f"{d.name} {s}-{e - 1}" for d, s, e, _ in plan)
         kept = " The weights are kept as int8 to fit." if plan.weights == "int8" else ""

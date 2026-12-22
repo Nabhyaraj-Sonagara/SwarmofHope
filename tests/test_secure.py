@@ -211,6 +211,11 @@ def part_3(tmp: str, models: str) -> None:
             found = [k for k, w in words.items() if w in seen]
             check(f"between {link}, nothing can be read ({len(seen) // 1024} KB recorded)", len(seen) > 2000 and not found, found)
 
+        socket.socket.shutdown(dev.ctrl.sock, socket.SHUT_RDWR)
+        host._invalidate("test")
+        done = [e for e in chat(plain.port, secret) if e["type"] == "done"]
+        check("a broken link to a device that still runs is opened again", bool(done) and "Worker" in done[0]["devices"], done)
+
         print("\n4. a device in the middle")
         evil = Middle(hs.server_address[1], secure.Identity())
         evil_w = Middle(ws.server_address[1], secure.Identity())
