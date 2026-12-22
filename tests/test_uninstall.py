@@ -39,11 +39,11 @@ def main() -> None:
         return
     home = pathlib.Path(tempfile.mkdtemp(prefix="soh uninstall "))  # a space, as in "Application Support"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("SWARMOFHOPE_", "XDG_"))}
-    env.update(HOME=str(home), LOCALAPPDATA=str(home))
+    env.update(HOME=str(home), LOCALAPPDATA=str(home / "AppData" / "Local"))
     ours, others = [], [put(home / "SwarmOfHope" / "code.py"), put(home / "keep.txt")]
 
     if SYSTEM == "Windows":
-        data = home / "SwarmofHope"
+        data = home / "AppData" / "Local" / "SwarmofHope"
         ours += [put(data / "venv" / "x"), put(data / "src" / "x")]
     else:
         lib = home / "Library"
