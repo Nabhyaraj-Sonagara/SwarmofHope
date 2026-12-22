@@ -27,7 +27,8 @@ desktop = ["tokenizers>=0.15,<1", "jinja2>=3", "pywebview>=5"]
 test = ["tokenizers>=0.15,<1", "torch", "transformers"]
 
 [project.scripts]
-swarmofhope = "swarmofhope.__main__:main"
+covalent = "swarmofhope.__main__:main"
+swarmofhope = "swarmofhope.__main__:main"   # the name before Covalent; both stay
 
 [project.gui-scripts]
 swarmofhope-desktop = "swarmofhope.desktop:main"

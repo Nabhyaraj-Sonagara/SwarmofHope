@@ -48,11 +48,12 @@ def main() -> None:
     else:
         lib = home / "Library"
         data = lib / "Application Support" / "SwarmofHope" if SYSTEM == "Darwin" else home / ".local/share/swarmofhope"
-        exe = put(home / ".swarmofhope/venv/bin/swarmofhope")
-        link = home / ".local/bin/swarmofhope"
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(exe)
-        ours += [exe, link]
+        for name in ("covalent", "swarmofhope"):
+            exe = put(home / ".swarmofhope/venv/bin" / name)
+            link = home / ".local/bin" / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(exe)
+            ours += [exe, link]
         others.append(put(home / ".local/bin/other"))
         if SYSTEM == "Darwin":
             for name in ("Swarm of Hope", "Covalent"):
@@ -84,18 +85,26 @@ def main() -> None:
 
     # The running app stops.
     if SYSTEM != "Windows":
-        exe = put(home / "run/bin/swarmofhope", "import time; time.sleep(60)")
-        os.symlink(exe, "/tmp/swarmofhope") if not os.path.lexists("/tmp/swarmofhope") else None
-        p = subprocess.Popen([sys.executable, "/tmp/swarmofhope", "app"])
-        time.sleep(1)
-        run(env)
-        try:
-            p.wait(10)
-        finally:
-            p.kill()
-            os.remove("/tmp/swarmofhope")
-        assert p.returncode != 0
-        print("ok: the running app stops")
+        for name in ("covalent", "swarmofhope"):
+            exe = put(home / "run/bin" / name, "import time; time.sleep(60)")
+            link = pathlib.Path("/tmp", name)
+            if not os.path.lexists(link):
+                link.symlink_to(exe)
+            p = subprocess.Popen([sys.executable, str(link), "app"])
+            time.sleep(1)
+            run(env)
+            try:
+                p.wait(10)
+            finally:
+                p.kill()
+                link.unlink()
+            assert p.returncode != 0
+            print(f"ok: the running app stops ({name})")
+        # A covalent command of another program stays.
+        other = home / ".local/bin/covalent"
+        other.symlink_to(put(home / "elsewhere/covalent"))
+        assert run(env).returncode == 0 and other.is_symlink()
+        print("ok: another program's covalent command stays")
 
 
 if __name__ == "__main__":

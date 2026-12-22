@@ -24,7 +24,9 @@ jobs:
       - name: The desktop extra installs pywebview
         run: python -c "import webview; print('pywebview', webview.__version__ if hasattr(webview, '__version__') else 'ok')"
       - name: Self test (2 devices, same answer as 1 device)
-        run: swarmofhope selftest
+        run: covalent selftest
+      - name: The older command name works too
+        run: swarmofhope version
       - name: Chat prompts (each model keeps its own default system prompt)
         run: python -m tests.test_chat_prompt
       - name: Uninstall (the app and its models go, nothing else does)

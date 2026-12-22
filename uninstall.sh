@@ -24,7 +24,7 @@ gone() {   # gone <path>: delete it, if it is there, and say so
 }
 
 running() {   # the process ids of the app and the workers of this user
-  pgrep -u "$(id -u)" -f '^[^ ]*[Pp]ython[^ ]* ([^ ]*/)?swarmofhope( |$)|/(SwarmofHope|Covalent)\.app/Contents/MacOS/' 2>/dev/null
+  pgrep -u "$(id -u)" -f '^[^ ]*[Pp]ython[^ ]* ([^ ]*/)?(swarmofhope|covalent)( |$)|/(SwarmofHope|Covalent)\.app/Contents/MacOS/' 2>/dev/null
 }
 
 stop_app() {
@@ -49,12 +49,14 @@ main() {   # a function, so that a download that stops halfway runs nothing
   echo "Uninstalling Covalent..."
   stop_app
 
-  # The command. Only the installer's own link: it points into a venv.
+  # The commands. Only the installer's own links: they point into a venv.
   dir="${SWARMOFHOPE_DIR:-$HOME/.swarmofhope}"
   for bin in "$HOME/.local/bin" "${PREFIX:-/nonexistent}/bin"; do
-    if [ -L "$bin/swarmofhope" ]; then
-      case "$(readlink "$bin/swarmofhope")" in */venv/bin/swarmofhope) gone "$bin/swarmofhope";; esac
-    fi
+    for name in covalent swarmofhope; do
+      if [ -L "$bin/$name" ]; then
+        case "$(readlink "$bin/$name")" in */venv/bin/"$name") gone "$bin/$name";; esac
+      fi
+    done
   done
 
   # The program.
