@@ -120,6 +120,7 @@ Common blocks:
 ### Where models come from
 
 - The app downloads models from Hugging Face (`https://huggingface.co/<repo>`): the config, the tokenizer and the `.safetensors` weight files only. Set `HF_TOKEN` for gated models.
+- If a download fails with `CERTIFICATE_VERIFY_FAILED` on a Mac, the install is from before certifi came with it: run the installer again. If it still fails, a VPN, antivirus or filtered Wi-Fi is probably opening secure connections: try another network. For a network that has its own root certificate, set `SSL_CERT_FILE` to a file that has it.
 - The app keeps them in its data folder: `~/Library/Application Support/SwarmofHope/models` on macOS, `~/.local/share/swarmofhope/models` on Linux, `%LOCALAPPDATA%\SwarmofHope\models` on Windows (or `$SWARMOFHOPE_HOME/models`).
 - Workers do not go to Hugging Face. Each worker downloads only its own layers from the app over HTTPS, and keeps them in a cache in its data folder.
 

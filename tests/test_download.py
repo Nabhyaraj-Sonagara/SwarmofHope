@@ -8,8 +8,10 @@ Checks:
      files it keeps are whole
   3. a server that keeps sending a short file: the download fails and keeps no cut-short file
   4. "download again" over a cut-short model fetches only the cut-short file and makes it whole
+  5. a Python with no root certificates (python.org on a Mac): certifi's are used, SSL_CERT_FILE wins
+     over them, and a server that no root certificate vouches for is still refused, with a clear error
 
-Needs only numpy (no tokenizers package). Runs on Linux, macOS and Windows.
+Needs only numpy and certifi (no tokenizers package). Runs on Linux, macOS and Windows.
 Run:  python -m tests.test_download
 """
 from __future__ import annotations
@@ -175,11 +177,51 @@ def section_2_3_4(tmp: str) -> None:
     check("the model is whole again", incomplete_files(folder) == [] and Stage(folder, 0, 4).end == 4)
 
 
+def section_5(tmp: str) -> None:
+    print("5. root certificates")
+    import ssl
+    import urllib.request
+
+    from swarmofhope import secure
+
+    old = {k: os.environ.get(k) for k in ("SSL_CERT_FILE", "SSL_CERT_DIR")}
+    ident = secure.Identity(os.path.join(tmp, "id"))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    srv.socket = ident.context.wrap_socket(srv.socket, server_side=True)
+    srv.handle_error = lambda *a: None
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        os.environ["SSL_CERT_FILE"] = os.environ["SSL_CERT_DIR"] = os.path.join(tmp, "nothing-here")
+        if sys.platform != "win32":  # Windows has its own store
+            check("this Python has no root certificates now", not ssl.create_default_context().get_ca_certs())
+        ctx = hub._tls()
+        check("certifi's are used", len(ctx.get_ca_certs()) > 50, len(ctx.get_ca_certs()))
+        check("certificates are still checked", ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname)
+        try:
+            hub._open(urllib.request.Request(f"https://127.0.0.1:{srv.server_address[1]}/"), 10)
+            check("an unknown certificate is refused", False)
+        except IOError as e:
+            check("an unknown certificate is refused, with a clear error", "could not check the certificate" in str(e), e)
+        if sys.platform != "win32":
+            own = os.path.join(tmp, "own.pem")
+            with open(own, "w") as f:
+                f.write(ssl.get_server_certificate(srv.server_address))
+            os.environ["SSL_CERT_FILE"] = own
+            check("SSL_CERT_FILE is used alone", len(hub._tls().get_ca_certs()) <= 1)
+    finally:
+        srv.shutdown()
+        for k, v in old.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
 def main() -> int:
     tmp = tempfile.mkdtemp(prefix="soh-dl-test-")
     try:
         section_1(tmp)
         section_2_3_4(tmp)
+        section_5(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{'ALL PASS' if failures == 0 else f'{failures} FAILED'}")

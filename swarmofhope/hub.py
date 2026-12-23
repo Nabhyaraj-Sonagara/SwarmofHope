@@ -10,7 +10,9 @@ import json
 import os
 import re
 import shutil
+import ssl
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -61,6 +63,34 @@ def _request(url: str) -> urllib.request.Request:
     return urllib.request.Request(url, headers=headers)
 
 
+def _tls() -> ssl.SSLContext:
+    """Checks the server's certificate against this device's root certificates and those of certifi.
+
+    Python from python.org has no root certificates until its "Install Certificates" step runs, and the
+    Python inside the Mac app looks for them in a folder that only the build machine has. A certificate
+    file that the user set (SSL_CERT_FILE) is used alone.
+    """
+    ctx = ssl.create_default_context()
+    if not os.path.isfile(os.environ.get("SSL_CERT_FILE", "")):
+        try:
+            import certifi
+            ctx.load_verify_locations(certifi.where())
+        except (ImportError, OSError):  # a worker-only install has no certifi
+            pass
+    return ctx
+
+
+def _open(req: urllib.request.Request, timeout: float):
+    try:
+        return urllib.request.urlopen(req, timeout=timeout, context=_tls())
+    except urllib.error.URLError as e:
+        if isinstance(e.reason, ssl.SSLCertVerificationError):
+            raise IOError(f"could not check the certificate of {urllib.parse.urlsplit(req.full_url).hostname} "
+                          f"({e.reason.verify_message}). A VPN, antivirus or filtered Wi-Fi may be opening secure "
+                          "connections: try another network.") from e
+        raise
+
+
 def check_repo(repo: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9][\w.-]*/[\w.-]+", repo):
         raise ValueError("Write the model as owner/name, for example Qwen/Qwen2.5-0.5B-Instruct")
@@ -69,7 +99,7 @@ def check_repo(repo: str) -> str:
 
 def list_files(repo: str) -> list[tuple[str, int]]:
     url = f"{HF}/api/models/{urllib.parse.quote(repo, safe='/')}/tree/main"
-    with urllib.request.urlopen(_request(url), timeout=30) as r:
+    with _open(_request(url), 30) as r:
         items = json.load(r)
     return [(i["path"], int(i.get("size", 0))) for i in items if i.get("type") == "file" and WANTED.match(i["path"])]
 
@@ -81,7 +111,7 @@ def download(repo: str, models_dir: str, progress=None) -> str:
     names = [f for f, _ in files]
     if "config.json" not in names:
         raise ValueError(f"{repo} has no config.json")
-    with urllib.request.urlopen(_request(f"{HF}/{repo}/resolve/main/config.json"), timeout=30) as r:
+    with _open(_request(f"{HF}/{repo}/resolve/main/config.json"), 30) as r:
         cfg = json.load(r)
     if cfg.get("model_type") not in FAMILIES:
         names = ", ".join(sorted(set(FAMILIES.values())))
@@ -141,7 +171,7 @@ def _fetch(url: str, tmp: str, size: int, progress, tries: int = 5) -> None:
         if have:
             req.add_header("Range", f"bytes={have}-")
         try:
-            with urllib.request.urlopen(req, timeout=60) as r:
+            with _open(req, 60) as r:
                 if have and r.status != 206:  # the server sent the whole file again
                     have = 0
                 expect = have + int(r.headers.get("Content-Length") or 0) if r.headers.get("Content-Length") else 0

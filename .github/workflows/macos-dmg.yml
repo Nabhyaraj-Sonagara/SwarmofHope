@@ -56,6 +56,9 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :LSMinimumSystemVersion string 12.0" $PL || true
           codesign --force --deep --sign - $APP   # ad-hoc signature (not notarized)
 
+      - name: The app carries root certificates (model downloads fail without them)
+        run: find dist/Covalent.app -path '*certifi/cacert.pem' | grep .
+
       - name: Test the built app
         run: dist/Covalent.app/Contents/MacOS/Covalent --selftest
 
