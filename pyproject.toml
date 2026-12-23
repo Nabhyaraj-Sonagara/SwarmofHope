@@ -20,9 +20,10 @@ dependencies = [
 mlx = ["mlx>=0.25; sys_platform == 'darwin' and platform_machine == 'arm64'"]
 # The coordinator (the device that runs the app) needs tokenizers. Workers do not.
 # jinja2 reads the chat template of models whose chat format is not built in (Mistral, SmolLM, ...).
-app = ["tokenizers>=0.15,<1", "jinja2>=3"]
+# certifi has the root certificates for model downloads (a python.org Python on a Mac has none of its own).
+app = ["tokenizers>=0.15,<1", "jinja2>=3", "certifi"]
 # The native Mac/Windows/Linux window. Without it the app opens in the browser.
-desktop = ["tokenizers>=0.15,<1", "jinja2>=3", "pywebview>=5"]
+desktop = ["tokenizers>=0.15,<1", "jinja2>=3", "certifi", "pywebview>=5"]
 # The stage 1 reference test against Hugging Face Transformers.
 test = ["tokenizers>=0.15,<1", "torch", "transformers"]
 
